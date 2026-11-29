@@ -7,7 +7,7 @@ import path from 'path'
 import os from 'os'
 import { existsSync, watch, type FSWatcher as NodeFSWatcher } from 'fs'
 import chokidar, { type FSWatcher as ChokidarWatcher } from 'chokidar'
-import { app, dialog, ipcMain } from 'electron'
+import { app, dialog, ipcMain, net } from 'electron'
 import { mainWindow } from '../window'
 import {
   getAppConfig,
@@ -96,6 +96,8 @@ const coreShutdownTimeout = 3000
 const resumeReloadDelay = 5000
 // 同一次失败内核可能连打多行，10 秒内只提示一次，避免弹窗刷屏
 const tunFailureReportInterval = 10000
+const tunRecoveryDelay = 2000
+const tunOfflineMaxChecks = 5
 const coreProcessNames = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
 const tailscaleAuthNotificationKeyPrefix = 'tailscale-auth:'
 const directCoreLogLineLimit = 16 * 1024
@@ -115,6 +117,7 @@ let pendingRestart: Promise<void> | null = null
 let cancelActiveStartup: ((reason: Error) => void) | null = null
 let automaticRestartController: AbortController | null = null
 let resumeReloadTimer: NodeJS.Timeout | null = null
+let activeTunErrorDispose: (() => void) | null = null
 const notifiedTailscaleAuthKeys = new Set<string>()
 const tailscaleAuthKeysByName = new Map<string, Set<string>>()
 let directCoreLogLineBuffer = ''
@@ -667,6 +670,80 @@ export async function completeCoreStartup(logLevel: LogLevel): Promise<void> {
   await gistSync
 }
 
+export function createTunErrorHandler(
+  isActive: () => boolean = () => coreOperationPhase !== 'shutting-down'
+): { handle: (line: string) => Promise<void>; dispose: () => void } {
+  let timer: NodeJS.Timeout | null = null
+  let retriedAt = -Infinity
+  let lastReportedAt = -Infinity
+
+  const dispose = (): void => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
+  const disableAndNotify = async (line: string): Promise<void> => {
+    if (Date.now() - lastReportedAt <= tunFailureReportInterval) return
+    lastReportedAt = Date.now()
+    await patchControledMihomoConfig({ tun: { enable: false } }).catch((error) => {
+      managerLogger.warn('Failed to disable TUN after listening error', error)
+    })
+    mainWindow?.webContents.send('controledMihomoConfigUpdated')
+    ipcMain.emit('updateTrayMenu')
+    // 不能用 showErrorBox/showMessageBoxSync：模态框会卡住主进程，内核 stdout 写满后会一起卡死
+    dialog
+      .showMessageBox({
+        type: 'error',
+        title: i18next.t('tun.error.tunStartFailed'),
+        message: i18next.t('tun.error.tunStartFailed'),
+        detail: line.trim()
+      })
+      .catch(() => {})
+  }
+
+  const scheduleRecovery = (offlineChecks = 0): void => {
+    timer = setTimeout(async () => {
+      timer = null
+      if (!isActive()) return
+      if (!net.isOnline()) {
+        if (offlineChecks < tunOfflineMaxChecks) scheduleRecovery(offlineChecks + 1)
+        return
+      }
+      try {
+        const { tun } = await getControledMihomoConfig()
+        if (!tun?.enable || !isActive() || !net.isOnline()) return
+        retriedAt = Date.now()
+        await mihomoHotReloadConfig()
+      } catch (error) {
+        managerLogger.warn('Failed to recover TUN after listening error', error)
+      }
+    }, tunRecoveryDelay)
+  }
+
+  const handle = async (line: string): Promise<void> => {
+    if (!isActive()) return
+    managerLogger.error('TUN listening error detected:', line.trim())
+    if (/operation not permitted|access is denied/i.test(line)) {
+      dispose()
+      retriedAt = -Infinity
+      await disableAndNotify(line)
+      return
+    }
+    if (timer || Date.now() - lastReportedAt <= tunFailureReportInterval) return
+    if (Date.now() - retriedAt <= tunFailureReportInterval && net.isOnline()) {
+      retriedAt = -Infinity
+      await disableAndNotify(line)
+      return
+    }
+    retriedAt = -Infinity
+    scheduleRecovery()
+  }
+
+  return { handle, dispose }
+}
+
 // 设置核心进程事件监听
 function setupCoreListeners(
   proc: ChildProcess,
@@ -720,7 +797,17 @@ function setupCoreListeners(
     rejectStartup(new Error(`Failed to start core process: ${error.message}`))
   })
 
+  activeTunErrorDispose?.()
+  const tunErrorHandler = createTunErrorHandler(
+    () => child === proc && coreOperationPhase !== 'shutting-down'
+  )
+  activeTunErrorDispose = tunErrorHandler.dispose
+
   proc.on('close', async (code, signal) => {
+    tunErrorHandler.dispose()
+    if (activeTunErrorDispose === tunErrorHandler.dispose) {
+      activeTunErrorDispose = null
+    }
     managerLogger.info(`Core closed, code: ${code}, signal: ${signal}`)
     stopCoreProcessWatchdog(proc.pid)
 
@@ -754,46 +841,28 @@ function setupCoreListeners(
     }
   })
 
-  let lastTunFailureAt = 0
-
   proc.stdout?.on('data', async (data) => {
     const str = data.toString()
 
     // TUN 权限错误
     if (str.includes('configure tun interface: operation not permitted')) {
-      lastTunFailureAt = Date.now()
-      patchControledMihomoConfig({ tun: { enable: false } })
+      tunErrorHandler.dispose()
+      await patchControledMihomoConfig({ tun: { enable: false } }).catch((error) => {
+        managerLogger.warn('Failed to disable TUN after permission error', error)
+      })
       mainWindow?.webContents.send('controledMihomoConfigUpdated')
       ipcMain.emit('updateTrayMenu')
       rejectStartup(i18next.t('tun.error.tunPermissionDenied'))
       return
     }
 
-    // 其它虚拟网卡创建失败：内核只打印 "Start TUN listening error" 并在 ReCreateTun 的 defer 里
-    // 把 tun.enable 置回 false，自身继续运行，界面却仍显示虚拟网卡已开启，
-    // 用户只能看到"开了没效果"。把内核原始错误反馈出来，并同步关掉开关。
-    const tunListenErrorLine = str
+    // 其它虚拟网卡创建失败：内核打印 "Start TUN listening error" 并在 ReCreateTun 的 defer 里
+    // 暂时关闭自身 TUN；权限错误或持续冲突关闭开关并提示，瞬态错误则延迟热重载恢复。
+    const tunErrorLine = str
       .split('\n')
       .find((line: string) => line.includes('Start TUN listening error'))
-    if (tunListenErrorLine && Date.now() - lastTunFailureAt > tunFailureReportInterval) {
-      lastTunFailureAt = Date.now()
-      managerLogger.error('TUN listening error detected:', tunListenErrorLine.trim())
-      try {
-        await patchControledMihomoConfig({ tun: { enable: false } })
-      } catch (error) {
-        managerLogger.warn('Failed to disable TUN after listening error', error)
-      }
-      mainWindow?.webContents.send('controledMihomoConfigUpdated')
-      ipcMain.emit('updateTrayMenu')
-      // 不能用 showErrorBox/showMessageBoxSync：模态框会卡住主进程，内核 stdout 写满后会一起卡死
-      dialog
-        .showMessageBox({
-          type: 'error',
-          title: i18next.t('tun.error.tunStartFailed'),
-          message: i18next.t('tun.error.tunStartFailed'),
-          detail: tunListenErrorLine.trim()
-        })
-        .catch(() => {})
+    if (tunErrorLine) {
+      await tunErrorHandler.handle(tunErrorLine)
       return
     }
 
@@ -989,6 +1058,9 @@ function stopCoreProcessAndStreams(
   }
 
   if (!keepWatchdog) stopCoreProcessWatchdog()
+
+  activeTunErrorDispose?.()
+  activeTunErrorDispose = null
 
   stopMihomoTraffic()
   stopMihomoConnections()

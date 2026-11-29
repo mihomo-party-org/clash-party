@@ -11,6 +11,7 @@ const resumeLogger = createLogger('Resume')
 
 // 唤醒瞬间网卡还在重新初始化，立刻探测必然失败
 const resumeSettleDelay = 3000
+const tunRecreateDelay = 1500
 const networkWaitTimeout = 30000
 const networkWaitInterval = 1000
 
@@ -20,16 +21,31 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function waitForNetwork(): Promise<void> {
+async function waitForNetwork(): Promise<boolean> {
   const deadline = Date.now() + networkWaitTimeout
   while (!net.isOnline() && Date.now() < deadline) {
     await wait(networkWaitInterval)
   }
+  return net.isOnline()
 }
 
-function isTunDevicePresent(device: string): boolean {
-  return Object.keys(os.networkInterfaces()).some(
-    (name) => name.toLowerCase() === device.toLowerCase()
+function isTunDevicePresent(device: string, inet4Address?: string | string[]): boolean {
+  const interfaces = os.networkInterfaces()
+  const target = device.toLowerCase()
+  if (Object.keys(interfaces).some((name) => name.toLowerCase() === target)) return true
+  if (process.platform !== 'darwin') return false
+
+  const rawAddrs = Array.isArray(inet4Address) ? inet4Address : inet4Address ? [inet4Address] : []
+  const parsed = rawAddrs
+    .filter((addr): addr is string => typeof addr === 'string')
+    .map((addr) => addr.split('/')[0].trim())
+    .filter(Boolean)
+  const expectedIps = new Set(parsed.length > 0 ? parsed : ['198.18.0.1'])
+
+  return Object.entries(interfaces).some(
+    ([name, addrs]) =>
+      name.toLowerCase().startsWith('utun') &&
+      addrs?.some((info) => info.family === 'IPv4' && expectedIps.has(info.address))
   )
 }
 
@@ -48,12 +64,18 @@ export async function recoverAfterResume(): Promise<void> {
   recovering = true
   try {
     await wait(resumeSettleDelay)
-    await waitForNetwork()
+    if (!(await waitForNetwork())) {
+      resumeLogger.info('Network is still offline after resume, skipping recovery')
+      return
+    }
 
     if (await isCoreResponsive()) {
       const { tun } = await getControledMihomoConfig()
       const device = tun?.device || getDefaultMihomoTunDevice(process.platform)
-      if (tun?.enable && !isTunDevicePresent(device)) {
+      const inet4Address = (tun as { 'inet4-address'?: string | string[] } | undefined)?.[
+        'inet4-address'
+      ]
+      if (tun?.enable && !isTunDevicePresent(device, inet4Address)) {
         // 内核只在 TUN 配置真正变化时才重建虚拟网卡（ReCreateTun 先和 LastTunConf 比较），
         // 所以必须先关后开，等价于用户手动开关 TUN 这个既有的绕过办法。
         // 重新开启时不能只 PATCH { enable: true }：网卡已被系统销毁时，内核会按默认参数
@@ -61,6 +83,7 @@ export async function recoverAfterResume(): Promise<void> {
         // 改用热重载下发完整配置，与 UI 手动开关 TUN 走同一条路径。
         resumeLogger.warn(`TUN device ${device} is gone after resume, recreating it`)
         await patchMihomoConfig({ tun: { enable: false } })
+        await wait(tunRecreateDelay)
         await mihomoHotReloadConfig()
       } else if (tun?.enable) {
         // 网卡还在、内核也活着，但 TUN 的路由与 DNS 劫持在挂起期间可能已经失效
