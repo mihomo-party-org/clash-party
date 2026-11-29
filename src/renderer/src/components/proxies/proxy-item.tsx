@@ -180,6 +180,7 @@ const ProxyItem = React.memo(ProxyItemBase, (prevProps, nextProps) => {
   // 必要时重新渲染
   return (
     prevProps.proxy.name === nextProps.proxy.name &&
+    prevProps.proxy.type === nextProps.proxy.type &&
     prevProps.proxy.history === nextProps.proxy.history &&
     prevProps.selected === nextProps.selected &&
     prevProps.proxyDisplayMode === nextProps.proxyDisplayMode &&

@@ -65,6 +65,7 @@ import {
 } from './process'
 import { setPublicDNS, recoverDNS } from './dns'
 import { parseTailscaleLog } from './tailscale-auth'
+import { startProxyProviderWatcher, stopProxyProviderWatcher } from './providerWatcher'
 
 // 重新导出权限相关函数
 export {
@@ -711,6 +712,7 @@ function setupCoreListeners(
       startMihomoLogs(),
       startMihomoMemory()
     ])
+    void startProxyProviderWatcher()
   }
 
   proc.once('error', (error) => {
@@ -992,6 +994,7 @@ function stopCoreProcessAndStreams(
   stopMihomoConnections()
   stopMihomoLogs()
   stopMihomoMemory()
+  stopProxyProviderWatcher()
 
   return stoppedChild
 }

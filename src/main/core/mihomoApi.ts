@@ -13,6 +13,7 @@ import { mihomoWorkConfigPath } from '../utils/dirs'
 import { generateProfile, getRuntimeConfig } from './factory'
 import { syncControlDnsAfterApply } from './dnsOverrideGuard'
 import { getMihomoIpcPath, hasCoreProcess, restartCore } from './manager'
+import { startProxyProviderWatcher } from './providerWatcher'
 
 const mihomoApiLogger = createLogger('MihomoApi')
 
@@ -465,6 +466,7 @@ export const mihomoHotReloadConfig = async (): Promise<void> => {
     return
   }
   mihomoApiLogger.info('hot reload config completed')
+  void startProxyProviderWatcher()
   try {
     await syncControlDnsAfterApply(dnsGuard)
   } catch (error) {
