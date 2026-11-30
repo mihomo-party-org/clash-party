@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 
 const h = vi.hoisted(() => ({
+  profileType: 'remote',
   profile: {} as Record<string, unknown>,
   controled: {} as Record<string, unknown>,
   overrides: {} as Record<string, string>,
@@ -11,7 +12,11 @@ const h = vi.hoisted(() => ({
 vi.mock('../config', () => ({
   getAppConfig: async () => ({}),
   getProfileConfig: async () => ({ current: 'sub' }),
-  getProfileItem: async () => ({ id: 'sub', type: 'remote', override: Object.keys(h.overrides) }),
+  getProfileItem: async () => ({
+    id: 'sub',
+    type: h.profileType,
+    override: Object.keys(h.overrides)
+  }),
   getProfile: async () => structuredClone(h.profile),
   getControledMihomoConfig: async () => h.controled,
   getOverrideConfig: async () => ({ items: [] }),
@@ -44,15 +49,20 @@ vi.mock('./dnsOverrideGuard', () => ({
   })
 }))
 
-async function generatedTun(): Promise<Record<string, unknown>> {
+async function generated(): Promise<Record<string, unknown>> {
   const { generateProfile } = await import('./factory')
   await generateProfile()
-  return (parse(h.written) as { tun: Record<string, unknown> }).tun
+  return parse(h.written) as Record<string, unknown>
+}
+
+async function generatedTun(): Promise<Record<string, unknown>> {
+  return (await generated()).tun as Record<string, unknown>
 }
 
 beforeEach(() => {
   vi.resetModules()
   h.written = ''
+  h.profileType = 'remote'
   h.overrides = {}
   h.profile = { proxies: [], rules: [] }
   // What the TUN page stores when its exclude list was never filled in.
@@ -139,4 +149,22 @@ describe('TUN route-exclude-address', () => {
 
     expect(tun).not.toHaveProperty('route-exclude-address')
   })
+})
+
+// https://github.com/mihomo-party-org/clash-party/issues/2311
+describe('general settings', () => {
+  it.each(['remote', 'local'])(
+    'uses the values from mihomo.yaml over those in a %s profile',
+    async (type) => {
+      h.profileType = type
+      h.profile = { ...h.profile, mode: 'rule', 'allow-lan': false, 'mixed-port': 7890 }
+      h.controled = { ...h.controled, mode: 'direct', 'allow-lan': true, 'mixed-port': 7999 }
+
+      expect(await generated()).toMatchObject({
+        mode: 'direct',
+        'allow-lan': true,
+        'mixed-port': 7999
+      })
+    }
+  )
 })
