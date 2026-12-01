@@ -24,7 +24,8 @@ import {
   mihomoProfileWorkDir,
   mihomoTestDir,
   mihomoWorkConfigPath,
-  mihomoWorkDir
+  mihomoWorkDir,
+  specificCoreDir
 } from '../utils/dirs'
 import { uploadRuntimeConfigIfChanged } from '../resolve/gistApi'
 import { startMonitor } from '../resolve/trafficMonitor'
@@ -464,7 +465,11 @@ async function stopPidFileCore(): Promise<void> {
 export function initCoreWatcher(): void {
   if (coreWatcher) return
 
-  coreWatcher = chokidar.watch(path.join(mihomoCoreDir(), 'meta-update'), {})
+  // 内核自我升级会在自身所在目录建 meta-update：随包内核在 sidecar，指定版本内核在数据目录
+  coreWatcher = chokidar.watch(
+    [path.join(mihomoCoreDir(), 'meta-update'), path.join(specificCoreDir(), 'meta-update')],
+    {}
+  )
   coreWatcher.on('unlinkDir', async () => {
     // 等待核心自我更新完成，避免与核心自动重启产生竞态
     await new Promise((resolve) => setTimeout(resolve, 3000))
