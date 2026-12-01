@@ -59,6 +59,7 @@ import {
 import {
   cleanupSocketFile,
   cleanupWindowsNamedPipes,
+  isInaccessibleCoreProcess,
   validateWindowsPipeAccess,
   waitForCoreReady,
   verifyProcessOwner
@@ -451,6 +452,12 @@ async function stopPidFileCore(): Promise<void> {
             // ignore
           }
         }
+      } else if (await isInaccessibleCoreProcess(pid)) {
+        // 提权内核只能由管理员结束：保留 core.pid，以管理员身份运行时再结束它
+        managerLogger.warn(
+          `PID ${pid} is a core running with higher privileges and cannot be stopped without admin rights`
+        )
+        return
       } else {
         managerLogger.info(`PID ${pid} is not a known mihomo process, skipping kill`)
       }
