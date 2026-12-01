@@ -1,4 +1,5 @@
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, Button } from '@heroui/react'
+import { showError } from '@renderer/utils/error-display'
 import React, { useEffect, useState } from 'react'
 import { getProfileStr, setProfileStr } from '@renderer/utils/ipc'
 import { useNavigate } from 'react-router-dom'
@@ -13,6 +14,7 @@ interface Props {
 const EditFileModal: React.FC<Props> = (props) => {
   const { id, onClose } = props
   const [currData, setCurrData] = useState('')
+  const [saving, setSaving] = useState(false)
   const navigate = useNavigate()
   const { t } = useTranslation()
 
@@ -64,9 +66,18 @@ const EditFileModal: React.FC<Props> = (props) => {
           <Button
             size="sm"
             color="primary"
+            isLoading={saving}
             onPress={async () => {
-              await setProfileStr(id, currData)
-              onClose()
+              // 保存前主进程会先交核心校验，不通过时旧文件保留，这里把原因提示出来
+              setSaving(true)
+              try {
+                await setProfileStr(id, currData)
+                onClose()
+              } catch (e) {
+                await showError(e)
+              } finally {
+                setSaving(false)
+              }
             }}
           >
             {t('common.confirm')}

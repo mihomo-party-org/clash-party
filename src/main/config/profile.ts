@@ -898,6 +898,15 @@ export async function setProfileStr(id: string, content: string): Promise<void> 
   await withLocalProfileScope(id, () => withLocalConfigWrite(save))
 }
 
+// 用户在界面上直接改写的订阅内容（编辑文件、编辑隧道、重新加载本地订阅）：先交核心校验，不通过就抛错并保留旧文件，
+// 否则坏内容一旦写入，当前订阅的热加载和重启核心都会失败，所有节点都不可用
+export async function saveProfileStr(id: string, content: string): Promise<void> {
+  const item = await getProfileItem(id)
+  if (!item) throw new Error(`Profile ${id} was not found`)
+  await validateProfileCandidate(item, content)
+  await setProfileStr(id, content)
+}
+
 // 当前订阅的内容已替换：热加载，失败则回退到重启核心
 async function reloadCurrentProfile(): Promise<void> {
   try {

@@ -12,6 +12,7 @@ import {
   getProfileConfig,
   getProfileItem,
   removeProfileItem,
+  saveProfileStr,
   updateProfileConfig,
   updateProfileItem,
   upsertPluginProfile,
@@ -253,6 +254,39 @@ describe('remote profile candidate validation', () => {
     expect(mocks.checkProfileConfig).toHaveBeenCalledOnce()
     expect(readFileSync(join(testDir, 'profiles', 'remote.yaml'), 'utf8')).toBe(newProfile)
     expect(mocks.hotReload).toHaveBeenCalledOnce()
+  })
+})
+
+describe('profile content edited in the UI (#2299)', () => {
+  it('keeps the old file and skips the reload when the core rejects the edited content', async () => {
+    mocks.checkProfileConfig.mockRejectedValueOnce(
+      new Error('proxy 0: decode reality public-key failed')
+    )
+
+    await expect(saveProfileStr('remote', newProfile)).rejects.toThrow(
+      'decode reality public-key failed'
+    )
+
+    expect(readFileSync(join(testDir, 'profiles', 'remote.yaml'), 'utf8')).toBe(oldProfile)
+    expect(mocks.generateProfile).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ profileId: 'remote', updateRuntimeConfig: false })
+    )
+    expect(mocks.hotReload).not.toHaveBeenCalled()
+    expect(mocks.restartCore).not.toHaveBeenCalled()
+  })
+
+  it('writes and hot-reloads the current profile once the core accepts it', async () => {
+    await saveProfileStr('remote', newProfile)
+
+    expect(mocks.checkProfileConfig).toHaveBeenCalledOnce()
+    expect(readFileSync(join(testDir, 'profiles', 'remote.yaml'), 'utf8')).toBe(newProfile)
+    expect(mocks.hotReload).toHaveBeenCalledOnce()
+  })
+
+  it('rejects an unknown profile id without writing anything', async () => {
+    await expect(saveProfileStr('missing', newProfile)).rejects.toThrow('missing')
+    expect(existsSync(join(testDir, 'profiles', 'missing.yaml'))).toBe(false)
   })
 })
 
