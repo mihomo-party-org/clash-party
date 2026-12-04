@@ -423,7 +423,7 @@ interface IAppConfig {
   restartAppShortcut?: string
   quitWithoutCoreShortcut?: string
   copyEnvShortcut?: string
-  language?: 'zh-CN' | 'zh-TW' | 'en-US' | 'ru-RU' | 'fa-IR'
+  language?: 'zh-CN' | 'zh-TW' | 'en-US' | 'ru-RU' | 'fa-IR' | 'ar-SA'
   triggerMainWindowBehavior?: 'show' | 'toggle'
   showMixedPort?: number
   enableMixedPort?: boolean
