@@ -195,6 +195,7 @@ const EditTunnelsModal: React.FC<Props> = (props) => {
   const [newTunnel, setNewTunnel] = useState<TunnelItem>(defaultTunnel)
   const [editingIndex, setEditingIndex] = useState<number | undefined>()
   const [isLoading, setIsLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
   // 保存会整份重写订阅文件，所以只要没成功读到原文就绝不允许保存，
   // 否则 profile 还是初始的 {}，一保存就把用户的订阅内容清空。
   const [loadFailed, setLoadFailed] = useState(false)
@@ -298,8 +299,10 @@ const EditTunnelsModal: React.FC<Props> = (props) => {
 
   const handleSave = async (): Promise<void> => {
     // 原文没读到就直接拒绝写回，避免用空对象覆盖订阅
-    if (isLoading || loadFailed) return
+    if (isLoading || loadFailed || saving) return
 
+    // 保存前主进程会先交核心校验，可能要几秒，防止重复提交
+    setSaving(true)
     try {
       const nextProfile: ProfileYaml = { ...profile }
       if (tunnels.length > 0) {
@@ -315,6 +318,8 @@ const EditTunnelsModal: React.FC<Props> = (props) => {
       toast.error(
         t('profiles.editTunnels.saveError') + ': ' + (e instanceof Error ? e.message : String(e))
       )
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -497,6 +502,7 @@ const EditTunnelsModal: React.FC<Props> = (props) => {
             size="sm"
             color="primary"
             isDisabled={isLoading || loadFailed}
+            isLoading={saving}
             onPress={handleSave}
           >
             {t('common.save')}
