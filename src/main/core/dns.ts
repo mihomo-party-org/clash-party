@@ -72,8 +72,22 @@ async function setDNS(dns: string, timeout?: number): Promise<void> {
   }
 }
 
-export async function setPublicDNS(): Promise<void> {
-  if (process.platform !== 'darwin') return
+// 设置/恢复系统 DNS 的入口不止一个（核心启停、退出、TUN 开关），必须排队执行：
+// 恢复先完成、晚到的设置后落地时，originDNS 已被清空，系统 DNS 会一直停在公共 DNS
+let dnsOperations: Promise<unknown> = Promise.resolve()
+
+function enqueueDNSOperation(operation: () => Promise<void>): Promise<void> {
+  const result = dnsOperations.then(operation, operation)
+  dnsOperations = result.catch(() => {})
+  return result
+}
+
+export function setPublicDNS(): Promise<void> {
+  if (process.platform !== 'darwin') return Promise.resolve()
+  return enqueueDNSOperation(applyPublicDNS)
+}
+
+async function applyPublicDNS(): Promise<void> {
   if (net.isOnline()) {
     const currentDNS = await getCurrentDNS()
     if (currentDNS !== publicDNS) {
@@ -93,6 +107,18 @@ export async function recoverDNS(options: DNSOperationOptions = {}): Promise<voi
     clearTimeout(setPublicDNSTimer)
     setPublicDNSTimer = null
   }
+  if (options.timeout === undefined) return enqueueDNSOperation(() => restoreOriginDNS(options))
+  // 退出清理有时间预算：最多等排在前面的操作 timeout 毫秒，再照常恢复
+  let waitTimer: NodeJS.Timeout | undefined
+  await Promise.race([
+    dnsOperations,
+    new Promise((resolve) => (waitTimer = setTimeout(resolve, options.timeout)))
+  ])
+  clearTimeout(waitTimer)
+  await restoreOriginDNS(options)
+}
+
+async function restoreOriginDNS(options: DNSOperationOptions): Promise<void> {
   if (net.isOnline() || options.force) {
     const { originDNS } = await getAppConfig()
     if (originDNS) {

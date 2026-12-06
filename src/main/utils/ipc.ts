@@ -44,7 +44,7 @@ import {
   getProfileImportInfo,
   getFileStr,
   setFileStr,
-  setProfileStr,
+  saveProfileStr,
   updateProfileItem,
   setProfileConfig,
   getOverrideConfig,
@@ -315,7 +315,8 @@ const asyncHandlers: Record<string, AsyncFn> = {
   getProfileItem,
   getProfileStr,
   getProfileImportInfo,
-  setProfileStr,
+  // 渲染进程的写入都是用户手动改的内容，写入前先校验
+  setProfileStr: saveProfileStr,
   addProfileItem,
   removeProfileItem,
   updateProfileItem,
