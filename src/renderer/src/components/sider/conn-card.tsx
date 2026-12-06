@@ -41,6 +41,7 @@ const ConnCard: React.FC<Props> = (props) => {
     disableAnimations = false,
     hideConnectionCardWave = false,
     disableTrayIconColor = false,
+    trayTrafficFontSize = 'small',
     trayTrafficTextColor = 'auto'
   } = appConfig || {}
   const sysProxyEnabled = appConfig?.sysProxy?.enable
@@ -204,6 +205,7 @@ const ConnCard: React.FC<Props> = (props) => {
       if (cancelled) return
       trayLogo = logo
       trayTextColor = style.textColor
+      trayFontSize = trayTrafficFontSizes[trayTrafficFontSize] ?? trayTrafficFontSizes.small
       trayIconColored = style.colored
       const png = renderTrafficIcon(currentUploadRef.current ?? 0, currentDownloadRef.current ?? 0)
       window.electron.ipcRenderer.send('trayIconUpdate', png, true, style.colored)
@@ -212,7 +214,14 @@ const ConnCard: React.FC<Props> = (props) => {
     return (): void => {
       cancelled = true
     }
-  }, [showTraffic, sysProxyEnabled, tunEnabled, disableTrayIconColor, trayTrafficTextColor])
+  }, [
+    showTraffic,
+    sysProxyEnabled,
+    tunEnabled,
+    disableTrayIconColor,
+    trayTrafficTextColor,
+    trayTrafficFontSize
+  ])
 
   if (iconOnly) {
     return (
@@ -341,6 +350,8 @@ trafficIcon.src = trayIconBase64
 // 主进程下发的托盘样式（见 getTrayTrafficStyle）。拿不到时退回内置图标和黑色文字，
 // 也就是原来的 template image 行为。
 let trayLogo: HTMLImageElement | null = null
+const trayTrafficFontSizes = { small: 18, medium: 20, large: 22 }
+let trayFontSize = trayTrafficFontSizes.small
 let trayTextColor = 'black'
 let trayIconColored = false
 
@@ -355,15 +366,23 @@ function renderTrafficIcon(upload: number, download: number): string {
     return trayIconBase64
   }
   const ctx = trafficCtx
-  ctx.clearRect(0, 0, ICON_W, ICON_H)
+  const uploadText = `${calcTraffic(upload)}/s`
+  const downloadText = `${calcTraffic(download)}/s`
+  const font = `bold ${trayFontSize}px "PingFang SC"`
+  ctx.font = font
+  const textWidth = Math.max(ctx.measureText(uploadText).width, ctx.measureText(downloadText).width)
+  const width = Math.max(ICON_W, ICON_H + 4 + Math.ceil(textWidth))
+  if (trafficCanvas.width !== width) trafficCanvas.width = width
+  ctx.clearRect(0, 0, width, ICON_H)
   const logo = trayLogo ?? (trafficIconLoaded ? trafficIcon : null)
   if (logo) {
     ctx.drawImage(logo, 0, 0, ICON_H, ICON_H)
   }
-  ctx.font = 'bold 18px "PingFang SC"'
+  ctx.font = font
   ctx.fillStyle = trayTextColor
   ctx.textAlign = 'right'
-  ctx.fillText(`${calcTraffic(upload)}/s`, ICON_W, 15)
-  ctx.fillText(`${calcTraffic(download)}/s`, ICON_W, 34)
+  ctx.textBaseline = 'middle'
+  ctx.fillText(uploadText, width, ICON_H / 4)
+  ctx.fillText(downloadText, width, (ICON_H * 3) / 4)
   return trafficCanvas.toDataURL('image/png')
 }

@@ -398,6 +398,7 @@ interface IAppConfig {
   controlSniff?: boolean
   useDockIcon?: boolean
   showTraffic?: boolean
+  trayTrafficFontSize?: 'small' | 'medium' | 'large'
   trayTrafficTextColor?: 'auto' | 'white' | 'black'
   disableTrayIconColor?: boolean
   customTrayIcon?: string
