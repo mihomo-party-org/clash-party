@@ -12,7 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { fetchIPInfo } from '@renderer/utils/ipc'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 
-type IPProvider = 'ip.sb' | 'ipwho.is' | 'ipapi.is' | 'internetdata'
+type IPProvider = 'ip.sb' | 'ipwho.is' | 'ipapi.is' | 'internetdata' | 'ip2location'
 
 interface IPInfo {
   ip: string
@@ -34,7 +34,8 @@ const IP_ENDPOINTS: Record<IPProvider, string> = {
   'ip.sb': 'https://api.ip.sb/geoip',
   'ipwho.is': 'https://ipwho.is/',
   'ipapi.is': 'https://api.ipapi.is/',
-  internetdata: 'https://api.internetdata.io/myip'
+  internetdata: 'https://api.internetdata.io/myip',
+  ip2location: 'https://api.ip2location.io/'
 }
 
 const CountryFlag: React.FC<{ code?: string; className?: string }> = ({ code, className }) => {
@@ -94,6 +95,21 @@ function parseProvider(provider: IPProvider, data: Record<string, unknown>): IPI
       longitude: loc?.longitude as number | undefined
     }
   }
+  if (provider === 'ip2location') {
+    const asn = Number(data.asn)
+    return {
+      ip: data.ip as string,
+      country: data.country_name as string | undefined,
+      countryCode: data.country_code as string | undefined,
+      city: data.city_name as string | undefined,
+      region: data.region_name as string | undefined,
+      asn: Number.isFinite(asn) && asn > 0 ? asn : undefined,
+      org: data.as as string | undefined,
+      timezone: data.time_zone as string | undefined,
+      latitude: data.latitude as number | undefined,
+      longitude: data.longitude as number | undefined
+    }
+  }
   const loc = data.location as Record<string, unknown> | undefined
   const asn = data.asn as Record<string, unknown> | undefined
   return {
@@ -116,7 +132,8 @@ const providers: { value: IPProvider; label: string }[] = [
   { value: 'ip.sb', label: 'IP.SB' },
   { value: 'ipwho.is', label: 'ipwho.is' },
   { value: 'ipapi.is', label: 'ipapi.is' },
-  { value: 'internetdata', label: 'InternetData' }
+  { value: 'internetdata', label: 'InternetData' },
+  { value: 'ip2location', label: 'IP2Location.io' }
 ]
 
 interface InfoRowProps {
