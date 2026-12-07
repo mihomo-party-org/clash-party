@@ -1,6 +1,11 @@
 import type { LocalDraft, LocalObject, LocalSource } from '../../shared/local-config'
+import { isHttpUrl } from '../utils/url'
 import { parse, stringify } from '../utils/yaml'
 import { readLocalGroups } from './groups'
+
+export function canUseHttpProvider(item: Pick<IProfileItem, 'type' | 'substore' | 'url'>): boolean {
+  return item.type === 'remote' && !item.substore && isHttpUrl(item.url)
+}
 
 // Resolve linked subscriptions at compile time; profile files remain the only node store.
 export async function resolveLocalDraft(draft: LocalDraft): Promise<LocalDraft> {
@@ -16,7 +21,7 @@ export async function resolveLocalDraft(draft: LocalDraft): Promise<LocalDraft> 
     }
     const item = items.find((item) => item.id === source.profileId)
     if (!item) continue
-    const mode = source.mode === 'http' && item.type !== 'remote' ? 'inline' : source.mode
+    const mode = source.mode === 'http' && !canUseHttpProvider(item) ? 'inline' : source.mode
     let proxies: LocalObject[] = []
     if (mode !== 'http') {
       const snapshot = snapshots.get(item.id) ?? getProfile(item.id)

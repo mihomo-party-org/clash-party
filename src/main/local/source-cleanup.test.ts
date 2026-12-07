@@ -113,6 +113,74 @@ afterEach(() => {
   rmSync(testDir, { recursive: true, force: true })
 })
 
+describe('built-in Sub-Store sources (#2339)', () => {
+  async function addRemote(
+    id: string,
+    name: string,
+    url: string,
+    substore: boolean
+  ): Promise<void> {
+    await updateProfileConfig((config) => {
+      config.items.push({ id, type: 'remote', name, url, substore })
+      return config
+    })
+  }
+
+  function writeProxies(id: string, name: string): void {
+    writeFileSync(
+      path.join(testDir, 'profiles', `${id}.yaml`),
+      stringify({ proxies: [{ name, type: 'http', server: '127.0.0.1', port: 8080 }] })
+    )
+  }
+
+  const readLocal = () => parse(readFileSync(path.join(testDir, 'profiles', 'local.yaml'), 'utf8'))
+
+  it('imports and refreshes a built-in Sub-Store collection as an inline provider with its prefix', async () => {
+    await addRemote('substore-sub', 'SubStore', '/download/collection/all2', true)
+    writeProxies('substore-sub', 'NodeA')
+
+    await configureLocalSource('substore-sub', {
+      mode: 'group',
+      prefix: '[SS] ',
+      targetGroups: ['PROXY']
+    })
+
+    const imported = readLocal()
+    expect(imported['proxy-providers'].SubStore).toMatchObject({
+      type: 'inline',
+      payload: [expect.objectContaining({ name: '[SS] NodeA' })]
+    })
+    expect(imported['proxy-groups'][0].use).toEqual(['SubStore'])
+
+    writeProxies('substore-sub', 'NodeB')
+    const item = await getProfileItem('substore-sub')
+    if (!item) throw new Error('Expected substore-sub profile item to exist')
+    await configureLocalSource('substore-sub', undefined, item)
+
+    const refreshed = readLocal()
+    expect(refreshed['proxy-providers'].SubStore).toMatchObject({
+      type: 'inline',
+      payload: [expect.objectContaining({ name: '[SS] NodeB' })]
+    })
+  })
+
+  it('keeps a custom Sub-Store URL as an http provider', async () => {
+    await addRemote(
+      'custom-substore',
+      'CustomSubStore',
+      'https://custom.example.test/download/collection/all2?target=ClashMeta',
+      false
+    )
+
+    await configureLocalSource('custom-substore', { mode: 'group', targetGroups: ['PROXY'] })
+
+    expect(readLocal()['proxy-providers'].CustomSubStore).toMatchObject({
+      type: 'http',
+      url: 'https://custom.example.test/download/collection/all2?target=ClashMeta'
+    })
+  })
+})
+
 describe('nodeSource cleanup and unbinding', () => {
   it('cleans up http/inline providers and proxy-groups[].use when deleting a nodeSource subscription, including local-to-local without deadlock', async () => {
     await updateProfileConfig((config) => {

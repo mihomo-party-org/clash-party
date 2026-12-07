@@ -54,7 +54,7 @@ export function findProfileSource(
         prefix:
           typeof override['additional-prefix'] === 'string'
             ? override['additional-prefix']
-            : `[${binding.name}] `,
+            : binding.prefix,
         interval: Number(provider.interval) || 3600,
         url: typeof provider.url === 'string' ? provider.url : undefined,
         providerOptions: provider,

@@ -27,7 +27,12 @@ import {
 } from './store'
 import { compileLocalConfig } from './compiler'
 import { normalizeLocalProviderOptions } from './providers'
-import { replaceLocalSource, resolveLocalDraft, setLocalSourceGroups } from './subscriptions'
+import {
+  canUseHttpProvider,
+  replaceLocalSource,
+  resolveLocalDraft,
+  setLocalSourceGroups
+} from './subscriptions'
 import {
   addLocalNodes,
   readLocalNodes,
@@ -382,13 +387,15 @@ export async function configureLocalSource(
         for (let suffix = 2; names.has(name); suffix++) name = `${base} (${suffix})`
       }
       if (name !== previous?.name && names.has(name)) throw new Error(`代理集合名称重复：${name}`)
+      const httpProvider = canUseHttpProvider(item)
+      const fallbackMode = httpProvider ? 'http' : 'inline'
       const mode = options
         ? options.mode === 'nodes'
           ? 'extract'
-          : item.type === 'remote'
-            ? 'http'
-            : 'inline'
-        : previous?.mode || (item.type === 'remote' ? 'http' : 'inline')
+          : fallbackMode
+        : previous?.mode === 'extract'
+          ? 'extract'
+          : fallbackMode
       const source: LocalSource = {
         ...previous,
         id: previous?.id || `profile-${profileId}`,

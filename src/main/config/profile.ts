@@ -484,6 +484,24 @@ function parsedProfileSummary(parsed: Record<string, unknown>): string {
   })
 }
 
+function buildSubStoreUrl(
+  rawUrl: string,
+  useProxy: boolean | undefined,
+  mixedPort: number
+): string {
+  const trimmed = rawUrl.trim()
+  if (!isHttpUrl(trimmed) && !subStorePort) throw new Error('Sub-Store service is not running')
+  const urlObj = isHttpUrl(trimmed)
+    ? new URL(trimmed)
+    : new URL(trimmed, `http://127.0.0.1:${subStorePort}`)
+  urlObj.searchParams.set('target', 'ClashMeta')
+  urlObj.searchParams.set('noCache', 'true')
+  if (useProxy && mixedPort !== 0) {
+    urlObj.searchParams.set('proxy', `http://127.0.0.1:${mixedPort}`)
+  }
+  return urlObj.toString()
+}
+
 async function fetchAndValidateSubscription(options: FetchOptions): Promise<FetchResult> {
   const { url, useProxy, mixedPort, userAgent, authToken, timeout, substore, maxAliasCount } =
     options
@@ -510,13 +528,7 @@ async function fetchAndValidateSubscription(options: FetchOptions): Promise<Fetc
     | false = false
 
   if (substore) {
-    const urlObj = new URL(`http://127.0.0.1:${subStorePort}${url}`)
-    urlObj.searchParams.set('target', 'ClashMeta')
-    urlObj.searchParams.set('noCache', 'true')
-    if (useProxy && mixedPort !== 0) {
-      urlObj.searchParams.set('proxy', `http://127.0.0.1:${mixedPort}`)
-    }
-    requestUrl = urlObj.toString()
+    requestUrl = buildSubStoreUrl(url, useProxy, mixedPort)
   } else if (useProxy && mixedPort !== 0) {
     proxy = { protocol: 'http', host: '127.0.0.1', port: mixedPort }
   }
@@ -749,12 +761,11 @@ export async function getProfileImportInfo(
       }
     | false = false
   if (item.substore) {
-    const url = new URL(`http://127.0.0.1:${subStorePort}${item.url}`)
-    url.searchParams.set('target', 'ClashMeta')
-    url.searchParams.set('noCache', 'true')
-    if (item.useProxy && mixedPort !== 0)
-      url.searchParams.set('proxy', `http://127.0.0.1:${mixedPort}`)
-    requestUrl = url.toString()
+    try {
+      requestUrl = buildSubStoreUrl(item.url, item.useProxy, mixedPort)
+    } catch {
+      return fallbackName ? { name: fallbackName } : {}
+    }
   } else if (item.useProxy && mixedPort !== 0) {
     proxy = { protocol: 'http', host: '127.0.0.1', port: mixedPort }
   }

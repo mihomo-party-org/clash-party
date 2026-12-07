@@ -441,6 +441,45 @@ describe('remote profile import metadata', () => {
   })
 })
 
+describe('substore URL resolution (#2339)', () => {
+  const relative = '/download/collection/all2'
+
+  it('resolves a relative Sub-Store path against the Sub-Store port', async () => {
+    const expected = 'http://127.0.0.1:8299/download/collection/all2?target=ClashMeta&noCache=true'
+
+    await getProfileImportInfo({
+      url: relative,
+      useProxy: false,
+      substore: true,
+      allowFixedInterval: false
+    })
+    expect(mocks.axiosHead).toHaveBeenCalledWith(expected, expect.anything())
+
+    await addProfileItem({ type: 'remote', name: 'Sub-Store', substore: true, url: relative })
+    expect(mocks.axiosGet).toHaveBeenCalledWith(expected, expect.anything())
+  })
+
+  it('accepts a full Sub-Store URL instead of throwing Invalid URL', async () => {
+    const full = 'http://127.0.0.1:38324/download/collection/all2?target=ClashMeta'
+    const expected = 'http://127.0.0.1:38324/download/collection/all2?target=ClashMeta&noCache=true'
+
+    await expect(
+      getProfileImportInfo({
+        url: full,
+        useProxy: false,
+        substore: true,
+        allowFixedInterval: false
+      })
+    ).resolves.toMatchObject({ name: 'all2' })
+    expect(mocks.axiosHead).toHaveBeenCalledWith(expected, expect.anything())
+
+    await expect(
+      addProfileItem({ type: 'remote', name: 'Sub-Store', substore: true, url: full })
+    ).resolves.toMatchObject({ substore: true, url: full })
+    expect(mocks.axiosGet).toHaveBeenCalledWith(expected, expect.anything())
+  })
+})
+
 describe('profile deletion (R2-ISS-034 / R2-ISS-067)', () => {
   it('a failed core restart deletes nothing: the record stays for a retry, and the retry completes the deletion', async () => {
     const workDir = join(testDir, 'work', 'remote')

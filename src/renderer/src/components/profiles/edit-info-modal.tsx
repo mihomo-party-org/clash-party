@@ -674,7 +674,7 @@ const EditInfoModal: React.FC<Props> = (props) => {
                 localOptions.prefix ?? `[${localOptions.providerName || values.name || '订阅'}] `
               }
               onPrefixChange={(prefix) => setLocalOptions({ ...localOptions, prefix })}
-              remote={values.type === 'remote'}
+              remote={values.type === 'remote' && !values.substore}
               group={localOptions.mode === 'group'}
               outbounds={outbounds}
               headers={providerHeaders}
