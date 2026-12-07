@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
@@ -6,8 +7,20 @@ const h = vi.hoisted(() => ({
   uploadRuntimeConfigIfChanged: vi.fn(),
   patchMihomoConfig: vi.fn(),
   mihomoHotReloadConfig: vi.fn(),
+  getAppConfig: vi.fn(),
   getControledMihomoConfig: vi.fn(),
   patchControledMihomoConfig: vi.fn(),
+  getProfileItem: vi.fn(),
+  manageSmartOverride: vi.fn(),
+  generateProfile: vi.fn(),
+  spawn: vi.fn(),
+  ensureRuntimeFiles: vi.fn(),
+  cleanupSocketFile: vi.fn(),
+  waitForCoreReady: vi.fn(),
+  getAxios: vi.fn(),
+  syncControlDnsAfterApply: vi.fn(),
+  setPublicDNS: vi.fn(),
+  recoverDNS: vi.fn(),
   showMessageBox: vi.fn(),
   emit: vi.fn(),
   warn: vi.fn()
@@ -17,53 +30,158 @@ vi.mock('chokidar', () => ({ default: {} }))
 vi.mock('electron', () => ({
   app: {},
   dialog: { showMessageBox: h.showMessageBox },
-  ipcMain: { emit: h.emit },
+  ipcMain: { emit: h.emit, on: vi.fn(), removeAllListeners: vi.fn() },
   net: { isOnline: () => h.online }
 }))
 vi.mock('../window', () => ({
   mainWindow: { webContents: { send: (channel: string) => h.events.push(channel) } }
 }))
 vi.mock('../config', () => ({
+  getAppConfig: h.getAppConfig,
   getControledMihomoConfig: h.getControledMihomoConfig,
-  patchControledMihomoConfig: h.patchControledMihomoConfig
+  getProfileItem: h.getProfileItem,
+  patchControledMihomoConfig: h.patchControledMihomoConfig,
+  manageSmartOverride: h.manageSmartOverride
 }))
-vi.mock('../utils/dirs', () => ({}))
+vi.mock('../utils/dirs', () => ({
+  dataDir: () => '/test/data',
+  coreLogPath: () => '/test/log/core.log',
+  mihomoCoreDir: () => '/test/core',
+  mihomoCorePath: () => '/test/core/mihomo',
+  mihomoProfileWorkDir: (id: string) => `/test/work/${id}`,
+  mihomoTestDir: () => '/test/check',
+  mihomoWorkConfigPath: (id: string) => `/test/work/${id}/config.yaml`,
+  mihomoWorkDir: () => '/test/work'
+}))
 vi.mock('../resolve/gistApi', () => ({
   uploadRuntimeConfigIfChanged: h.uploadRuntimeConfigIfChanged
 }))
 vi.mock('../resolve/trafficMonitor', () => ({}))
 vi.mock('../sys/sysproxy', () => ({}))
-vi.mock('../utils/init', () => ({}))
-vi.mock('../utils/age', () => ({}))
+vi.mock('../utils/init', () => ({
+  ensureRuntimeFiles: h.ensureRuntimeFiles,
+  safeShowErrorBox: vi.fn()
+}))
+vi.mock('../utils/age', () => ({ parseAgeSecretKeys: () => [] }))
 vi.mock('../../shared/i18n', () => ({ default: { t: (key: string) => key } }))
 vi.mock('../utils/logger', () => ({
   managerLogger: { info: vi.fn(), warn: h.warn, error: vi.fn() }
 }))
-vi.mock('../utils/logFile', () => ({}))
-vi.mock('../utils/notification', () => ({}))
+vi.mock('../utils/logFile', () => ({
+  createCoreLogWritableStream: () => ({ write: vi.fn(), end: vi.fn() })
+}))
+vi.mock('../utils/notification', () => ({
+  dismissNotification: vi.fn(),
+  showNotification: vi.fn()
+}))
 vi.mock('./mihomoApi', () => ({
   patchMihomoConfig: h.patchMihomoConfig,
-  mihomoHotReloadConfig: h.mihomoHotReloadConfig
+  mihomoHotReloadConfig: h.mihomoHotReloadConfig,
+  getAxios: h.getAxios,
+  startMihomoTraffic: vi.fn(),
+  startMihomoConnections: vi.fn(),
+  startMihomoLogs: vi.fn(),
+  startMihomoMemory: vi.fn(),
+  stopMihomoConnections: vi.fn(),
+  stopMihomoTraffic: vi.fn(),
+  stopMihomoLogs: vi.fn(),
+  stopMihomoMemory: vi.fn()
 }))
-vi.mock('./factory', () => ({}))
-vi.mock('./dnsOverrideGuard', () => ({}))
-vi.mock('./smartModel', () => ({}))
-vi.mock('./permissions', () => ({ setStopCoreBeforeAdminRestart: vi.fn() }))
-vi.mock('./process', () => ({}))
-vi.mock('./dns', () => ({}))
-vi.mock('./tailscale-auth', () => ({}))
+vi.mock('./factory', () => ({ generateProfile: h.generateProfile }))
+vi.mock('./dnsOverrideGuard', () => ({ syncControlDnsAfterApply: h.syncControlDnsAfterApply }))
+vi.mock('./smartModel', () => ({ syncSmartModelToTestDir: vi.fn() }))
+vi.mock('./permissions', () => ({
+  setStopCoreBeforeAdminRestart: vi.fn(),
+  checkAdminRestartForTun: vi.fn(),
+  getSessionAdminStatus: () => false
+}))
+vi.mock('./process', () => ({
+  cleanupSocketFile: h.cleanupSocketFile,
+  cleanupWindowsNamedPipes: vi.fn(),
+  validateWindowsPipeAccess: vi.fn(),
+  waitForCoreReady: h.waitForCoreReady,
+  verifyProcessOwner: vi.fn()
+}))
+vi.mock('./dns', () => ({ setPublicDNS: h.setPublicDNS, recoverDNS: h.recoverDNS }))
+vi.mock('./providerWatcher', () => ({
+  startProxyProviderWatcher: vi.fn(),
+  stopProxyProviderWatcher: vi.fn()
+}))
+vi.mock('./tailscale-auth', () => ({ parseTailscaleLog: () => undefined }))
+vi.mock('child_process', () => ({ spawn: h.spawn, execFile: vi.fn() }))
+
+interface FakeProc extends EventEmitter {
+  pid: number
+  killed: boolean
+  exitCode: number | null
+  signalCode: NodeJS.Signals | null
+  stdout: EventEmitter & { pipe: () => void }
+  stderr: EventEmitter & { pipe: () => void }
+  stdin: EventEmitter & { unref: () => void; destroy: () => void }
+  kill: (signal?: NodeJS.Signals) => boolean
+  unref: () => void
+}
+
+let nextPid = 900000
+let coreProcs: FakeProc[] = []
+
+function createFakeProcess(): FakeProc {
+  const proc = new EventEmitter() as FakeProc
+  proc.pid = nextPid++
+  proc.killed = false
+  proc.exitCode = null
+  proc.signalCode = null
+  proc.stdout = Object.assign(new EventEmitter(), { pipe: () => {} })
+  proc.stderr = Object.assign(new EventEmitter(), { pipe: () => {} })
+  proc.stdin = Object.assign(new EventEmitter(), { unref: () => {}, destroy: () => {} })
+  proc.kill = (signal) => {
+    proc.signalCode = signal ?? 'SIGTERM'
+    proc.killed = true
+    return true
+  }
+  proc.unref = () => {}
+  return proc
+}
+
+function emitApiReady(proc: FakeProc): void {
+  proc.stdout.emit('data', Buffer.from('RESTful API unix listening at /test/mihomo.sock\n'))
+}
 
 beforeEach(() => {
   vi.useRealTimers()
   vi.resetModules()
+  coreProcs = []
   h.events.length = 0
   h.online = true
   h.warn.mockReset()
   h.emit.mockReset()
   h.showMessageBox.mockReset().mockResolvedValue({ response: 0 })
+  h.getAppConfig.mockReset().mockResolvedValue({
+    core: 'mihomo',
+    autoSetDNS: true,
+    diffWorkDir: false,
+    mihomoCpuPriority: 'PRIORITY_NORMAL',
+    coreStartupMode: 'log',
+    testProfileOnStart: false
+  })
   h.getControledMihomoConfig.mockReset().mockResolvedValue({ tun: { enable: true } })
+  h.getProfileItem.mockReset().mockResolvedValue({ id: 'A', ageSecretKey: undefined })
   h.patchControledMihomoConfig.mockReset().mockResolvedValue(undefined)
   h.mihomoHotReloadConfig.mockReset().mockResolvedValue(undefined)
+  h.manageSmartOverride.mockReset().mockResolvedValue(undefined)
+  h.generateProfile.mockReset().mockResolvedValue({ profileId: 'A', dnsGuard: undefined })
+  h.ensureRuntimeFiles.mockReset().mockResolvedValue(undefined)
+  h.cleanupSocketFile.mockReset().mockResolvedValue(undefined)
+  h.waitForCoreReady.mockReset().mockResolvedValue(undefined)
+  h.getAxios.mockReset().mockResolvedValue({})
+  h.syncControlDnsAfterApply.mockReset().mockResolvedValue(undefined)
+  h.setPublicDNS.mockReset().mockResolvedValue(undefined)
+  h.recoverDNS.mockReset().mockResolvedValue(undefined)
+  h.spawn.mockReset().mockImplementation((command: string) => {
+    const proc = createFakeProcess()
+    if (command !== 'sh') coreProcs.push(proc)
+    return proc
+  })
   h.uploadRuntimeConfigIfChanged.mockReset().mockResolvedValue(undefined)
   h.patchMihomoConfig.mockReset().mockImplementation(async () => {
     h.events.push('log level restored')
@@ -117,6 +235,111 @@ describe('completeCoreStartup', () => {
     await expect(completeCoreStartup('info')).rejects.toThrow('core not ready')
 
     expect(h.events).toEqual(['groupsUpdated', 'rulesUpdated'])
+  })
+})
+
+describe('restartCore', () => {
+  beforeEach(() => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })
+  })
+
+  it('runs one queued restart after the in-flight one and merges concurrent requests', async () => {
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      h.getAppConfig.mockResolvedValue({
+        core: 'mihomo',
+        autoSetDNS: true,
+        diffWorkDir: true,
+        mihomoCpuPriority: 'PRIORITY_NORMAL',
+        coreStartupMode: 'log',
+        testProfileOnStart: false
+      })
+      const { restartCore } = await import('./manager')
+
+      const first = restartCore()
+      await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+      h.generateProfile.mockResolvedValue({ profileId: 'B', dnsGuard: undefined })
+      const queued = restartCore(false)
+      const merged = restartCore(true)
+      expect(merged).toBe(queued)
+
+      emitApiReady(coreProcs[0])
+      await expect(first).resolves.toBeUndefined()
+      expect(h.generateProfile).toHaveBeenCalledTimes(1)
+
+      await vi.waitFor(() => expect(coreProcs).toHaveLength(2))
+      expect(h.generateProfile).toHaveBeenCalledTimes(2)
+      expect(h.spawn).toHaveBeenLastCalledWith(
+        '/test/core/mihomo',
+        expect.arrayContaining(['-d', '/test/work/B']),
+        expect.anything()
+      )
+      // 排队的重启合并了 forceStop=true：darwin 下不再走 recoverDNS 分支
+      expect(h.recoverDNS).toHaveBeenCalledTimes(1)
+
+      emitApiReady(coreProcs[1])
+      await expect(queued).resolves.toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+    }
+  })
+
+  it('still runs the queued restart when the in-flight restart fails', async () => {
+    const { restartCore } = await import('./manager')
+
+    const first = restartCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    h.generateProfile.mockResolvedValue({ profileId: 'B', dnsGuard: undefined })
+    const queued = restartCore()
+
+    const firstRejection = expect(first).rejects.toThrow('interrupted by restart')
+    coreProcs[0].emit('close', 1, null)
+    await firstRejection
+
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(2))
+    expect(h.generateProfile).toHaveBeenCalledTimes(2)
+    emitApiReady(coreProcs[1])
+    await expect(queued).resolves.toBeUndefined()
+  })
+
+  it('cancels the queued restart once the application is shutting down', async () => {
+    const { restartCore, stopCoreForExit } = await import('./manager')
+
+    const first = restartCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    const queued = restartCore()
+
+    const firstRejection = expect(first).rejects.toThrow('cancelled by a stop request')
+    const queuedRejection = expect(queued).rejects.toThrow('shutting down')
+    await stopCoreForExit()
+
+    await firstRejection
+    await queuedRejection
+    expect(coreProcs).toHaveLength(1)
+  })
+
+  it('does not drop restartCore() requested during the automatic restart after an unexpected exit', async () => {
+    const { restartCore, startCore } = await import('./manager')
+
+    const ready = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    emitApiReady(coreProcs[0])
+    await ready
+
+    coreProcs[0].emit('close', 1, null)
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(2))
+    expect(h.generateProfile).toHaveBeenCalledTimes(2)
+
+    h.generateProfile.mockResolvedValue({ profileId: 'C', dnsGuard: undefined })
+    const queued = restartCore()
+    emitApiReady(coreProcs[1])
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(3))
+    expect(h.generateProfile).toHaveBeenCalledTimes(3)
+
+    emitApiReady(coreProcs[2])
+    await expect(queued).resolves.toBeUndefined()
   })
 })
 
