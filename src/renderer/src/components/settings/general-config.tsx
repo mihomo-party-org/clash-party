@@ -83,6 +83,7 @@ const GeneralConfig: React.FC = () => {
     disableTray = false,
     swapTrayClick = false,
     disableTrayIconColor = false,
+    trayTrafficFontSize = 'small',
     trayTrafficTextColor = 'auto',
     customTrayIcon = '',
     customTrayIcons = {},
@@ -505,6 +506,24 @@ const GeneralConfig: React.FC = () => {
                 }}
               />
             </SettingItem>
+            {platform === 'darwin' && showTraffic && (
+              <SettingItem title={t('settings.trayTrafficFontSize')} divider>
+                <Tabs
+                  size="sm"
+                  color="primary"
+                  selectedKey={trayTrafficFontSize}
+                  onSelectionChange={(key) => {
+                    void patchAppConfig({
+                      trayTrafficFontSize: key as 'small' | 'medium' | 'large'
+                    })
+                  }}
+                >
+                  <Tab key="small" title={t('settings.trayTrafficFontSizeSmall')} />
+                  <Tab key="medium" title={t('settings.trayTrafficFontSizeMedium')} />
+                  <Tab key="large" title={t('settings.trayTrafficFontSizeLarge')} />
+                </Tabs>
+              </SettingItem>
+            )}
             {platform === 'darwin' && showTraffic && (
               <SettingItem title={t('settings.trayTrafficTextColor')} divider>
                 <Tabs
