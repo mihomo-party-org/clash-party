@@ -6,6 +6,7 @@ import { app, BaseWindow, powerMonitor } from 'electron'
 import { stopCoreForExit, cleanupCoreWatcher } from './core/manager'
 import { primeAdminPrivilegesCache } from './core/admin'
 import { triggerSysProxy, disableSysProxySync } from './sys/sysproxy'
+import { stopSSIDCheck } from './sys/ssid'
 import { closeTrafficUsage } from './traffic/recorder'
 import { stopMonitor } from './resolve/trafficMonitor'
 import { appConfigPath, exePath } from './utils/dirs'
@@ -126,6 +127,7 @@ export function setupAppLifecycle(): void {
       saveMainWindowState() // 硬退出补一次落盘
 
       cleanupCoreWatcher()
+      stopSSIDCheck()
 
       if (process.platform !== 'darwin') {
         disableSysProxySync()
