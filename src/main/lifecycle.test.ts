@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   legacyElectron: false,
   disableSysProxySync: vi.fn(),
   stopCoreForExit: vi.fn(),
+  stopSSIDCheck: vi.fn(),
   closeTrafficUsage: vi.fn(),
   stopMonitor: vi.fn()
 }))
@@ -52,6 +53,7 @@ vi.mock('./sys/sysproxy', () => ({
   triggerSysProxy: vi.fn(() => Promise.resolve()),
   disableSysProxySync: h.disableSysProxySync
 }))
+vi.mock('./sys/ssid', () => ({ stopSSIDCheck: h.stopSSIDCheck }))
 vi.mock('./traffic/recorder', () => ({ closeTrafficUsage: h.closeTrafficUsage }))
 vi.mock('./resolve/trafficMonitor', () => ({ stopMonitor: h.stopMonitor }))
 vi.mock('./utils/dirs', () => ({
@@ -76,6 +78,7 @@ beforeEach(() => {
   h.legacyElectron = false
   h.disableSysProxySync.mockReset()
   h.stopCoreForExit.mockReset().mockResolvedValue(undefined)
+  h.stopSSIDCheck.mockReset()
   h.closeTrafficUsage.mockReset().mockResolvedValue(undefined)
   h.stopMonitor.mockReset().mockResolvedValue(undefined)
 })
@@ -108,6 +111,7 @@ describe('Windows session end', () => {
 
     await vi.waitFor(() => expect(h.app.exit).toHaveBeenCalled())
     expect(h.stopCoreForExit).toHaveBeenCalledTimes(1)
+    expect(h.stopSSIDCheck).toHaveBeenCalledTimes(1)
     // A hard kill on exit would leave the taskbar shrunk by TrafficMonitor (#741).
     expect(h.stopMonitor).toHaveBeenCalledTimes(1)
   })
@@ -123,6 +127,7 @@ describe('Windows session end', () => {
     expect(h.disableSysProxySync).toHaveBeenCalledTimes(1)
     await vi.waitFor(() => expect(h.app.exit).toHaveBeenCalled())
     expect(h.stopCoreForExit).toHaveBeenCalledTimes(1)
+    expect(h.stopSSIDCheck).toHaveBeenCalledTimes(1)
   })
 
   it('still handles BrowserWindow session-end on an Electron without BaseWindow', async () => {
