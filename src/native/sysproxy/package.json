@@ -5,5 +5,9 @@
   "type": "commonjs",
   "main": "index.js",
   "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "windows-version.js"
+  ],
   "license": "MIT"
 }
