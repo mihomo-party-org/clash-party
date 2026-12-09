@@ -3,23 +3,22 @@ productName: Clash Party
 directories:
   buildResources: build
 files:
-  - '!**/.vscode/*'
-  - '!src/*'
-  - '!aur/*'
-  - '!images/*'
-  - '!scripts/*'
-  - '!extra/*'
-  - '!tailwind.config.js'
-  - '!postcss.config.js'
-  - '!electron.vite.config.{js,ts,mjs,cjs}'
-  - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
-  - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
-  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
-asarUnpack:
-  - 'node_modules/file-icon/file-icon'
+  - 'out/**/*'
+  - 'resources/*.png'
+  - '!**/*.map'
+  - '!**/*.{ts,tsx,mts,cts}'
+  - '!**/*.{test,spec}.{js,cjs,mjs,jsx}'
+  - '!**/{test,tests,__tests__,__mocks__,__fixtures__,spec,specs,docs,example,examples,coverage,.github,.vscode}{,/**}'
+  - '!**/{README,readme,Readme,CHANGELOG,changelog,Changelog,HISTORY,history,History,CONTRIBUTING,MIGRATION_GUIDE,SECURITY}{,.md,.markdown,.txt}'
+  - '!**/{tsconfig,tsconfig.*,vitest.config.*,jest.config.*,rollup.config.*,webpack.config.*,tsup.config.*,biome.json,.eslintrc*,.prettierrc*,.editorconfig}'
 extraResources:
   - from: './extra/'
     to: ''
+    filter:
+      - '**/*'
+      - '!**/.DS_Store'
+      - '!**/Thumbs.db'
+      - '!**/*.map'
 protocols:
   name: 'Clash Party URI Scheme'
   schemes:
@@ -32,6 +31,9 @@ fileAssociations:
     mimeType: 'application/x-clash-party-plugin'
     role: 'Viewer'
 win:
+  files:
+    - 'resources/*.ico'
+    - '!node_modules/file-icon{,/**}'
   target:
     - nsis
     - 7z
@@ -44,6 +46,8 @@ nsis:
   perMachine: true
   createDesktopShortcut: always
 mac:
+  asarUnpack:
+    - 'node_modules/file-icon/file-icon'
   target:
     - pkg
   extraResources:
@@ -67,6 +71,9 @@ pkg:
     alignment: bottomleft
     file: build/background.png
 linux:
+  files:
+    - 'package.json'
+    - '!node_modules/file-icon{,/**}'
   executableName: mihomo-party
   icon: build/icon.png
   extraFiles:

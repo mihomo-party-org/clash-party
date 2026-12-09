@@ -259,10 +259,10 @@ async function resolveSidecar(binInfo) {
     }
   } catch (err) {
     // 需要删除文件
-    fs.rmSync(sidecarPath)
+    fs.rmSync(sidecarPath, { force: true })
     throw err
   } finally {
-    fs.rmSync(tempDir, { recursive: true })
+    fs.rmSync(tempDir, { recursive: true, force: true })
   }
 }
 
@@ -438,22 +438,22 @@ const resolveSysproxy = async () => {
 const resolveMonitor = async () => {
   const tempDir = path.join(TEMP_DIR, 'TrafficMonitor')
   const tempZip = path.join(tempDir, `${arch}.zip`)
-  if (!fs.existsSync(tempDir)) {
-    fs.mkdirSync(tempDir, { recursive: true })
-  }
-  await downloadFile(
-    `https://github.com/mihomo-party-org/mihomo-party-run/releases/download/monitor/${arch}.zip`,
-    tempZip
-  )
-  const zip = new AdmZip(tempZip)
-  const resDir = path.join(cwd, 'extra', 'files')
-  const targetPath = path.join(resDir, 'TrafficMonitor')
-  if (fs.existsSync(targetPath)) {
-    fs.rmSync(targetPath, { recursive: true })
-  }
-  zip.extractAllTo(targetPath, true)
+  fs.mkdirSync(tempDir, { recursive: true })
+  try {
+    await downloadFile(
+      `https://github.com/mihomo-party-org/mihomo-party-run/releases/download/monitor/${arch}.zip`,
+      tempZip
+    )
+    const zip = new AdmZip(tempZip)
+    const resDir = path.join(cwd, 'extra', 'files')
+    const targetPath = path.join(resDir, 'TrafficMonitor')
+    fs.rmSync(targetPath, { recursive: true, force: true })
+    zip.extractAllTo(targetPath, true)
 
-  console.log(`[INFO]: TrafficMonitor finished`)
+    console.log(`[INFO]: TrafficMonitor finished`)
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
 }
 
 const resolve7zip = () =>
@@ -475,23 +475,25 @@ const resolveHelper = () =>
 const resolveSubstoreFrontend = async () => {
   const tempDir = path.join(TEMP_DIR, 'substore-frontend')
   const tempZip = path.join(tempDir, 'dist.zip')
-  if (!fs.existsSync(tempDir)) {
-    fs.mkdirSync(tempDir, { recursive: true })
-  }
-  await downloadFile(
-    'https://github.com/sub-store-org/Sub-Store-Front-End/releases/latest/download/dist.zip',
-    tempZip
-  )
-  const zip = new AdmZip(tempZip)
-  const resDir = path.join(cwd, 'extra', 'files')
-  const targetPath = path.join(resDir, 'sub-store-frontend')
-  if (fs.existsSync(targetPath)) {
-    fs.rmSync(targetPath, { recursive: true })
-  }
-  zip.extractAllTo(resDir, true)
-  fs.renameSync(path.join(resDir, 'dist'), targetPath)
+  fs.mkdirSync(tempDir, { recursive: true })
+  try {
+    await downloadFile(
+      'https://github.com/sub-store-org/Sub-Store-Front-End/releases/latest/download/dist.zip',
+      tempZip
+    )
+    const zip = new AdmZip(tempZip)
+    const resDir = path.join(cwd, 'extra', 'files')
+    const extractedDistPath = path.join(resDir, 'dist')
+    const targetPath = path.join(resDir, 'sub-store-frontend')
+    fs.rmSync(extractedDistPath, { recursive: true, force: true })
+    fs.rmSync(targetPath, { recursive: true, force: true })
+    zip.extractAllTo(resDir, true)
+    fs.renameSync(extractedDistPath, targetPath)
 
-  console.log(`[INFO]: sub-store-frontend finished`)
+    console.log(`[INFO]: sub-store-frontend finished`)
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
 }
 const resolveFont = async () => {
   const targetPath = path.join(cwd, 'src', 'renderer', 'src', 'assets', 'NotoColorEmoji.ttf')
