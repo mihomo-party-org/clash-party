@@ -96,6 +96,7 @@ const ProfileCardContent: React.FC<Props> = (props) => {
             className="w-full"
             aria-label={t('profiles.trafficUsage')}
             classNames={{
+              track: `h-1.5 ${isCurrent ? 'bg-primary-foreground/25' : ''}`,
               indicator: isCurrent ? 'bg-primary-foreground' : 'bg-foreground'
             }}
             value={calcPercent(extra?.upload, extra?.download, extra?.total)}
