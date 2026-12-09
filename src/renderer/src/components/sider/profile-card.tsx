@@ -212,7 +212,10 @@ const ProfileCard: React.FC<Props> = (props) => {
               <Progress
                 className="w-full"
                 aria-label={t('sider.cards.trafficUsage')}
-                classNames={{ indicator: match ? 'bg-primary-foreground' : 'bg-foreground' }}
+                classNames={{
+                  track: `h-1.5 ${match ? 'bg-primary-foreground/25' : ''}`,
+                  indicator: match ? 'bg-primary-foreground' : 'bg-foreground'
+                }}
                 value={calcPercent(extra?.upload, extra?.download, extra?.total)}
               />
             )}
