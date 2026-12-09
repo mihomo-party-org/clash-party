@@ -13,6 +13,7 @@ import SiderConfig from '@renderer/components/settings/sider-config'
 import SubStoreConfig from '@renderer/components/settings/substore-config'
 import LocalBackupConfig from '@renderer/components/settings/local-backup-config'
 import McpConfig from '@renderer/components/settings/mcp-config'
+import RemoteCoreConfig from '@renderer/components/settings/remote-core-config'
 import { useTranslation } from 'react-i18next'
 
 const Settings: React.FC = () => {
@@ -67,6 +68,7 @@ const Settings: React.FC = () => {
       <SiderConfig />
       <WebdavConfig />
       <MihomoConfig />
+      <RemoteCoreConfig />
       <ShortcutConfig />
       <McpConfig />
       <AdvancedSettings />

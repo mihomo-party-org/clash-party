@@ -6,6 +6,7 @@ import { triggerAutoProxy, triggerManualProxy } from 'sysproxy-rs'
 import { net } from 'electron'
 import axios from 'axios'
 import { getAppConfig, getControledMihomoConfig } from '../config'
+import { getRemoteCore } from '../core/remoteCore'
 import { DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
 import { pacPort, startPacServer, stopPacServer } from '../resolve/server'
 import { proxyLogger } from '../utils/logger'
@@ -135,12 +136,16 @@ export async function switchPacSysProxyToManual(): Promise<boolean> {
 }
 
 async function enableSysProxy(helperTimeout?: number, forceManual = false): Promise<void> {
-  if (!forceManual) await startPacServer()
+  const remote = getRemoteCore()
+  if (!forceManual && !remote) await startPacServer()
   const { sysProxy } = await getAppConfig()
   const { host, bypass = defaultBypass } = sysProxy
-  const mode = forceManual ? 'manual' : sysProxy.mode
-  const { 'mixed-port': port = DEFAULT_MIHOMO_PORTS.mixed } = await getControledMihomoConfig()
-  const proxyHost = forceManual ? '127.0.0.1' : host || '127.0.0.1'
+  const mode = forceManual || remote ? 'manual' : sysProxy.mode
+  const port =
+    remote?.proxyPort ??
+    (await getControledMihomoConfig())['mixed-port'] ??
+    DEFAULT_MIHOMO_PORTS.mixed
+  const proxyHost = remote?.hostname ?? (forceManual ? '127.0.0.1' : host || '127.0.0.1')
   const formattedBypass = bypass
     .map((entry) => entry.trim())
     .filter(Boolean)

@@ -12,6 +12,7 @@ import {
   subStoreFrontendPort
 } from '../resolve/server'
 import { triggerSysProxy } from '../sys/sysproxy'
+import { isRemoteCoreEnabled } from '../core/remoteCore'
 import { cleanupLegacyAutoRun } from '../sys/autoRun'
 import {
   getAppConfig,
@@ -480,12 +481,13 @@ export async function init(): Promise<void> {
 
   initResumeRecovery()
 
-  const initTasks: Promise<void>[] = [ensureRuntimeFiles(), startSSIDCheck()]
+  const initTasks: Promise<void>[] = [ensureRuntimeFiles()]
+  if (!isRemoteCoreEnabled()) initTasks.push(startSSIDCheck())
 
   initTasks.push(
     (async (): Promise<void> => {
       try {
-        if (sysProxy.enable) {
+        if (sysProxy.enable && !isRemoteCoreEnabled()) {
           await startPacServer()
         }
         await triggerSysProxy(sysProxy.enable)

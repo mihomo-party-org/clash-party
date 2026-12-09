@@ -1,4 +1,5 @@
 import { execFileSync } from 'child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { extname, join } from 'path'
@@ -34,6 +35,7 @@ import {
 import { mainWindow, showMainWindow, triggerMainWindow } from '../window'
 import { dataDir, logDir, mihomoCoreDir, mihomoWorkDir } from '../utils/dirs'
 import { triggerSysProxy } from '../sys/sysproxy'
+import { getRemoteCore, isRemoteCoreEnabled } from '../core/remoteCore'
 import {
   quitWithoutCore,
   checkMihomoCorePermissions,
@@ -53,6 +55,25 @@ type TrayIconStatus = 'white' | 'blue' | 'green' | 'red'
 type TrayImage = Electron.NativeImage | string
 type CustomTrayIconKey = keyof ICustomTrayIcons
 const customTrayIconSize = 16
+let remoteTrayState: { mode?: OutboundMode; groups: IMihomoMixedGroup[] } = { groups: [] }
+let remoteTrayRefresh: Promise<void> | undefined
+
+async function refreshRemoteTrayState(showGroups: boolean): Promise<void> {
+  if (!remoteTrayRefresh) {
+    remoteTrayRefresh = Promise.all([getControledMihomoConfig(), showGroups ? mihomoGroups() : []])
+      .then(([{ mode }, groups]) => {
+        remoteTrayState = { mode, groups }
+      })
+      .catch(() => {
+        remoteTrayState = { groups: [] }
+      })
+      .finally(() => {
+        remoteTrayRefresh = undefined
+      })
+  }
+  // An offline NAS must not block this computer's system-proxy switch.
+  await Promise.race([remoteTrayRefresh, delay(250)])
+}
 const customTrayIconScaleFactors = [1, 1.25, 1.5, 2, 2.5, 3]
 
 // 内核的 /group/:name/delay 会把组内节点一次性全部发出去，无视"延迟测试并发数"设置，
@@ -88,7 +109,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
     t('tray.showFloatingWindow')
   )
 
-  const { mode, tun } = await getControledMihomoConfig()
+  const remote = isRemoteCoreEnabled()
   const {
     sysProxy,
     envType = process.platform === 'win32' ? ['powershell'] : ['bash'],
@@ -107,10 +128,14 @@ export const buildContextMenu = async (): Promise<Menu> => {
     quitWithoutCoreShortcut = '',
     restartAppShortcut = ''
   } = await getAppConfig()
+  if (remote) await refreshRemoteTrayState(proxyInTray && process.platform !== 'linux')
+  const { mode, tun } = remote
+    ? { mode: remoteTrayState.mode, tun: undefined }
+    : await getControledMihomoConfig()
   let groupsMenu: Electron.MenuItemConstructorOptions[] = []
   if (proxyInTray && process.platform !== 'linux') {
     try {
-      const groups = await mihomoGroups()
+      const groups = remote ? remoteTrayState.groups : await mihomoGroups()
       const groupItems: Electron.MenuItemConstructorOptions[] = groups.map((group) => {
         const groupLabel = showCurrentProxyInTray ? `${group.name} | ${group.now}` : group.name
 
@@ -150,11 +175,16 @@ export const buildContextMenu = async (): Promise<Menu> => {
                 type: 'radio' as const,
                 checked: proxy.name === group.now,
                 click: async (): Promise<void> => {
-                  await mihomoChangeProxy(group.name, proxy.name)
-                  if (autoCloseConnection) {
-                    await mihomoCloseAllConnections(
-                      autoCloseConnectionOnlyGroup ? group.name : undefined
-                    )
+                  try {
+                    await mihomoChangeProxy(group.name, proxy.name)
+                    if (autoCloseConnection && !remote) {
+                      await mihomoCloseAllConnections(
+                        autoCloseConnectionOnlyGroup ? group.name : undefined
+                      )
+                    }
+                    if (remote) mainWindow?.webContents.send('groupsUpdated')
+                  } catch (error) {
+                    await trayLogger.warn('Failed to select proxy from tray', error)
                   }
                 }
               }
@@ -182,7 +212,20 @@ export const buildContextMenu = async (): Promise<Menu> => {
       // 避免出错时无法创建托盘菜单
     }
   }
-  const { current, items = [] } = await getProfileConfig()
+  const { current, items = [] } = remote ? {} : await getProfileConfig()
+
+  const selectMode = async (mode: OutboundMode): Promise<void> => {
+    try {
+      await patchControledMihomoConfig({ mode })
+      if (!remote) await patchMihomoConfig({ mode })
+      mainWindow?.webContents.send('controledMihomoConfigUpdated')
+      mainWindow?.webContents.send('groupsUpdated')
+      ipcMain.emit('updateTrayMenu')
+      await updateTrayIcon()
+    } catch (error) {
+      await trayLogger.warn('Failed to select proxy mode from tray', error)
+    }
+  }
 
   const contextMenu = [
     {
@@ -211,14 +254,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
       accelerator: ruleModeShortcut,
       type: 'radio',
       checked: mode === 'rule',
-      click: async (): Promise<void> => {
-        await patchControledMihomoConfig({ mode: 'rule' })
-        await patchMihomoConfig({ mode: 'rule' })
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        mainWindow?.webContents.send('groupsUpdated')
-        ipcMain.emit('updateTrayMenu')
-        await updateTrayIcon()
-      }
+      click: () => selectMode('rule')
     },
     {
       id: 'global',
@@ -226,14 +262,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
       accelerator: globalModeShortcut,
       type: 'radio',
       checked: mode === 'global',
-      click: async (): Promise<void> => {
-        await patchControledMihomoConfig({ mode: 'global' })
-        await patchMihomoConfig({ mode: 'global' })
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        mainWindow?.webContents.send('groupsUpdated')
-        ipcMain.emit('updateTrayMenu')
-        await updateTrayIcon()
-      }
+      click: () => selectMode('global')
     },
     {
       id: 'direct',
@@ -241,14 +270,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
       accelerator: directModeShortcut,
       type: 'radio',
       checked: mode === 'direct',
-      click: async (): Promise<void> => {
-        await patchControledMihomoConfig({ mode: 'direct' })
-        await patchMihomoConfig({ mode: 'direct' })
-        mainWindow?.webContents.send('controledMihomoConfigUpdated')
-        mainWindow?.webContents.send('groupsUpdated')
-        ipcMain.emit('updateTrayMenu')
-        await updateTrayIcon()
-      }
+      click: () => selectMode('direct')
     },
     { type: 'separator' },
     {
@@ -274,6 +296,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
     {
       type: 'checkbox',
       label: t('tray.tun'),
+      visible: !remote,
       accelerator: triggerTunShortcut,
       checked: tun?.enable ?? false,
       click: async (item): Promise<void> => {
@@ -332,6 +355,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
     {
       type: 'submenu',
       label: t('tray.profiles'),
+      visible: !remote,
       submenu: items.map((item) => {
         return {
           type: 'radio',
@@ -530,7 +554,10 @@ export async function copyEnv(
   const { 'mixed-port': mixedPort = DEFAULT_MIHOMO_PORTS.mixed } = await getControledMihomoConfig()
   const { sysProxy } = await getAppConfig()
   const { host } = sysProxy
-  const proxyUrl = `http://${host || '127.0.0.1'}:${mixedPort}`
+  const remote = getRemoteCore()
+  const proxyUrl = remote
+    ? `http://${remote.hostname}:${remote.proxyPort}`
+    : `http://${host || '127.0.0.1'}:${mixedPort}`
 
   let text: string
   switch (type) {

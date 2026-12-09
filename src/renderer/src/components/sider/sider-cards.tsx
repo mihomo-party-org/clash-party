@@ -88,7 +88,10 @@ const SiderCards = (props: Props): React.JSX.Element => {
         return
       }
     }
-    const dest = SIDER_CARD_ROUTES[activeId]
+    const dest =
+      activeId === 'mihomo' && appConfig?.remoteCore?.enabled
+        ? '/settings'
+        : SIDER_CARD_ROUTES[activeId]
     if (dest) navigate(dest)
   }
 
@@ -102,7 +105,8 @@ const SiderCards = (props: Props): React.JSX.Element => {
     return closestCorners(args)
   }
 
-  const cards = order.map((key) => {
+  const visibleCards = appConfig?.remoteCore?.enabled ? order.filter((key) => key !== 'tun') : order
+  const cards = visibleCards.map((key) => {
     const Component = componentMap[key]
     return <Component key={key} iconOnly={iconOnly} expanded={expanded} />
   })
@@ -124,7 +128,7 @@ const SiderCards = (props: Props): React.JSX.Element => {
         modifiers={[lockTransform]}
       >
         <div className="grid grid-cols-2 gap-2 m-2">
-          <SortableContext items={order}>{cards}</SortableContext>
+          <SortableContext items={visibleCards}>{cards}</SortableContext>
         </div>
       </DndContext>
     </div>

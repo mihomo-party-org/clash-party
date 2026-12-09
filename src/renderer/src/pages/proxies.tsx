@@ -181,7 +181,8 @@ const Proxies: React.FC = () => {
   const { mode = 'rule' } = controledMihomoConfig || {}
   const { groups: groupData, mutate, showHidden, setShowHidden } = useGroups()
   const { appConfig, patchAppConfig } = useAppConfig()
-  const { isLocalActive: localMode } = useActiveProfile()
+  const { isLocalActive } = useActiveProfile()
+  const localMode = isLocalActive && !appConfig?.remoteCore?.enabled
   const [editMode, setEditMode] = useState(false)
   const editing = localMode && editMode
   const [editingGroup, setEditingGroup] = useState<string>()
@@ -280,6 +281,7 @@ const Proxies: React.FC = () => {
     proxyDisplayOrder = 'default',
     autoCloseConnection = true,
     autoCloseConnectionOnlyGroup = false,
+    remoteCore,
     proxyCols = 'auto',
     delayTestConcurrency = DEFAULT_DELAY_TEST_CONCURRENCY
   } = appConfig || {}
@@ -379,12 +381,12 @@ const Proxies: React.FC = () => {
   const onChangeProxy = useCallback(
     async (group: string, proxy: string): Promise<void> => {
       await mihomoChangeProxy(group, proxy)
-      if (autoCloseConnection) {
+      if (autoCloseConnection && !remoteCore?.enabled) {
         await mihomoCloseAllConnections(autoCloseConnectionOnlyGroup ? group : undefined)
       }
       mutate()
     },
-    [autoCloseConnection, autoCloseConnectionOnlyGroup, mutate]
+    [autoCloseConnection, autoCloseConnectionOnlyGroup, remoteCore?.enabled, mutate]
   )
 
   const onProxyDelay = useCallback(

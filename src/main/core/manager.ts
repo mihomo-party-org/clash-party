@@ -36,6 +36,7 @@ import i18next from '../../shared/i18n'
 import { managerLogger } from '../utils/logger'
 import { createCoreLogWritableStream } from '../utils/logFile'
 import { dismissNotification, showNotification } from '../utils/notification'
+import { isRemoteCoreEnabled } from './remoteCore'
 import {
   startMihomoTraffic,
   startMihomoConnections,
@@ -965,8 +966,24 @@ interface CoreStartAttempt {
   readiness: Promise<Promise<void>[]>
 }
 
+async function connectRemoteCore(): Promise<Promise<void>[]> {
+  await getAxios(true)
+  await Promise.all([
+    startMihomoTraffic(),
+    startMihomoMemory(),
+    startMihomoLogs(),
+    startMihomoConnections()
+  ])
+  return []
+}
+
 async function startCoreInternal(detached = false, skipStop = false): Promise<CoreStartAttempt> {
   ensureNotShuttingDown()
+  if (isRemoteCoreEnabled()) {
+    await stopPidFileCore()
+    ensureNotShuttingDown()
+    return { readiness: connectRemoteCore() }
+  }
   clearTailscaleAuthNotifications()
   directCoreLogLineBuffer = ''
   const config = await prepareCore(detached, skipStop)
@@ -1118,6 +1135,7 @@ export async function stopCoreForExit(): Promise<void> {
   coreOperationPhase = 'shutting-down'
   cancelAutomaticRestart()
   const stoppedChild = stopCoreProcessAndStreams(true, true)
+  if (isRemoteCoreEnabled()) return
   await Promise.allSettled([
     recoverDNS({ force: true, timeout: 750 }),
     cleanupStoppedCoreResources(),
@@ -1231,6 +1249,10 @@ async function restartCoreAfterUnexpectedExit(): Promise<void> {
 
 export function restartCore(forceStop = false): Promise<void> {
   ensureCoreOperationAllowed()
+  if (isRemoteCoreEnabled())
+    return runCoreOperation(async () => {
+      await connectRemoteCore()
+    })
   if (!pendingRestart) return runTrackedRestart(() => restartCoreOnce(forceStop))
   // 重启已在进行：并入排队项，等当前一步完成后按最新配置再重启一次
   if (queuedRestart) {
@@ -1290,6 +1312,12 @@ export async function keepCoreAlive(): Promise<boolean> {
 
 // 退出但保持核心运行
 export async function quitWithoutCore(): Promise<void> {
+  if (isRemoteCoreEnabled()) {
+    await switchPacSysProxyToManual()
+    await stopCoreForExit()
+    app.exit()
+    return
+  }
   managerLogger.info(`Starting lightweight mode on platform: ${process.platform}`)
   if (!(await keepCoreAlive())) return
   await startMonitor(true)
@@ -1334,6 +1362,7 @@ export async function checkProfileConfig(
   ageSecretKey?: string,
   opts: CheckProfileOptions = {}
 ): Promise<void> {
+  if (isRemoteCoreEnabled()) throw new Error(i18next.t('remoteCore.managedOnServer'))
   const corePath = mihomoCorePath(core)
   await syncSmartModelToTestDir()
 

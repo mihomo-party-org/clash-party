@@ -14,10 +14,13 @@ import { generateProfile, getRuntimeConfig } from './factory'
 import { syncControlDnsAfterApply } from './dnsOverrideGuard'
 import { getMihomoIpcPath, hasCoreProcess, restartCore } from './manager'
 import { startProxyProviderWatcher } from './providerWatcher'
+import { createRemoteCoreClient, createRemoteCoreSocket, isRemoteCoreEnabled } from './remoteCore'
 
 const mihomoApiLogger = createLogger('MihomoApi')
 
 let axiosIns: AxiosInstance | null = null
+let remoteAxios: AxiosInstance | null = null
+let remoteModeRequest: Promise<OutboundMode | undefined> | undefined
 let currentIpcPath: string = ''
 
 const MAX_RETRY = 10
@@ -75,6 +78,8 @@ function disposeStreamSocket(ws: WebSocket): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.close()
   } else if (ws.readyState === WebSocket.CONNECTING) {
+    // ws emits an error when the handshake is cancelled.
+    ws.once('error', () => {})
     ws.terminate()
   }
 }
@@ -150,9 +155,10 @@ function closeErroredStreamSocket(
 
 function createMihomoWebSocket(endpoint: string): {
   ws: WebSocket
-  ipcPath: string
+  ipcPath?: string
   wsUrl: string
 } {
+  if (isRemoteCoreEnabled()) return createRemoteCoreSocket(endpoint)
   const ipcPath = getMihomoIpcPath()
   const wsUrl = `ws://localhost${endpoint}`
 
@@ -168,6 +174,16 @@ function createMihomoWebSocket(endpoint: string): {
 }
 
 export const getAxios = async (force: boolean = false): Promise<AxiosInstance> => {
+  if (isRemoteCoreEnabled()) {
+    if (!remoteAxios || force) {
+      remoteAxios = createRemoteCoreClient()
+      remoteAxios.interceptors.response.use(
+        (response) => response.data,
+        (error) => Promise.reject(new Error(error.message))
+      )
+    }
+    return remoteAxios
+  }
   const dynamicIpcPath = getMihomoIpcPath()
 
   if (axiosIns && !force && currentIpcPath === dynamicIpcPath) {
@@ -208,11 +224,28 @@ export async function mihomoVersion(): Promise<IMihomoVersion> {
   return await instance.get('/version')
 }
 
+export function mihomoRemoteMode(): Promise<OutboundMode | undefined> {
+  if (!remoteModeRequest) {
+    remoteModeRequest = getAxios()
+      .then((instance) => instance.get<never, Partial<IMihomoConfig>>('/configs'))
+      .then(
+        ({ mode }) => mode,
+        () => undefined
+      )
+      .finally(() => {
+        remoteModeRequest = undefined
+      })
+  }
+  return remoteModeRequest
+}
+
 export const patchMihomoConfig = async (patch: Partial<IMihomoConfig>): Promise<void> => {
   const patchConfig = async (): Promise<void> => {
     const instance = await getAxios()
     await instance.patch('/configs', patch)
   }
+
+  if (isRemoteCoreEnabled()) return patchConfig()
 
   // Configuration patches can also be the first recovery action after startup
   // failed. Do not start the core during pre-ready migrations.
@@ -312,9 +345,20 @@ async function resolveProviderProxies(
 export const mihomoGroups = async (includeHidden = false): Promise<IMihomoMixedGroup[]> => {
   const { mode = 'rule' } = await getControledMihomoConfig()
   if (mode === 'direct') return []
-  const [proxies, runtime] = await Promise.all([mihomoProxies(), getRuntimeConfig()])
+  const remote = isRemoteCoreEnabled()
+  const [proxies, runtime] = await Promise.all([
+    mihomoProxies(),
+    remote ? undefined : getRuntimeConfig()
+  ])
   const rawGroups: { group: IMihomoGroup; providers: string[] }[] = []
 
+  if (remote) {
+    for (const group of Object.values(proxies.proxies)) {
+      if (isMihomoGroup(group) && (includeHidden || !group.hidden)) {
+        rawGroups.push({ group, providers: [] })
+      }
+    }
+  }
   runtime?.['proxy-groups']?.forEach((group: { name: string; url?: string; use?: string[] }) => {
     const proxy = proxies.proxies[group.name]
     if (isMihomoGroup(proxy) && (includeHidden || !proxy.hidden)) {
@@ -443,6 +487,7 @@ export const mihomoUpgradeUI = async (): Promise<void> => {
 }
 
 export const mihomoHotReloadConfig = async (): Promise<void> => {
+  if (isRemoteCoreEnabled()) return
   mihomoApiLogger.info('mihomoHotReloadConfig called')
   if (!hasCoreProcess()) {
     mihomoApiLogger.warn('Core is not running, restarting core instead of hot reload')
@@ -512,8 +557,14 @@ const mihomoTraffic = async (): Promise<void> => {
 
   const { ws, ipcPath, wsUrl } = createMihomoWebSocket('/traffic')
 
-  mihomoApiLogger.info(`Creating traffic WebSocket with URL: ${wsUrl}, IPC path: ${ipcPath}`)
+  mihomoApiLogger.info(`Connecting to ${ipcPath ?? wsUrl} for traffic updates`)
   trafficStream.ws = ws
+
+  if (isRemoteCoreEnabled()) {
+    ws.onopen = (): void => {
+      mainWindow?.webContents.send('core-started')
+    }
+  }
 
   ws.onmessage = (e): void => {
     if (!isCurrentStream(trafficStream, generation)) return
@@ -546,7 +597,7 @@ const mihomoTraffic = async (): Promise<void> => {
   }
 
   ws.onerror = (error): void => {
-    mihomoApiLogger.error('Traffic WebSocket error', error)
+    mihomoApiLogger.error('Traffic WebSocket error', error.message)
     closeErroredStreamSocket(trafficStream, generation, ws)
   }
 }
@@ -603,7 +654,9 @@ const mihomoLogs = async (): Promise<void> => {
   const generation = beginStreamConnection(logsStream)
   if (generation === null) return
 
-  const { 'log-level': logLevel = 'info' } = await getControledMihomoConfig()
+  const { 'log-level': logLevel = 'info' } = isRemoteCoreEnabled()
+    ? {}
+    : await getControledMihomoConfig()
 
   const { ws } = createMihomoWebSocket(`/logs?level=${logLevel}`)
   logsStream.ws = ws
@@ -650,12 +703,14 @@ const mihomoConnections = async (): Promise<void> => {
   ws.onmessage = (e): void => {
     if (!isCurrentStream(connectionsStream, generation)) return
 
-    const data = e.data as string
     connectionsStream.retry = MAX_RETRY
+    const remote = isRemoteCoreEnabled()
+    const visible = __LEGACY_BUILD__ || mainWindow?.isVisible()
+    if (remote && !visible) return
     try {
-      const info = JSON.parse(data) as IMihomoConnectionsInfo
-      recordTrafficUsage(info)
-      if (__LEGACY_BUILD__ || mainWindow?.isVisible()) {
+      const info = JSON.parse(e.data as string) as IMihomoConnectionsInfo
+      if (!remote) recordTrafficUsage(info)
+      if (visible) {
         mainWindow?.webContents.send('mihomoConnections', info)
       }
     } catch {
@@ -682,6 +737,7 @@ export async function SysProxyStatus(): Promise<boolean> {
 }
 
 export const TunStatus = async (): Promise<boolean> => {
+  if (isRemoteCoreEnabled()) return false
   const config = await getControledMihomoConfig()
   return config?.tun?.enable === true
 }
