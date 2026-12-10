@@ -11,7 +11,9 @@ import {
   getProfileImportInfo,
   getProfileConfig,
   getProfileItem,
+  parseProfileContent,
   removeProfileItem,
+  saveProfileStr,
   updateProfileConfig,
   updateProfileItem,
   upsertPluginProfile,
@@ -227,6 +229,40 @@ describe('remote profile candidate validation', () => {
     ).resolves.toMatchObject({ id: 'remote' })
   })
 
+  const htmlPage = [
+    '<!doctype html>',
+    '<html lang="en">',
+    '<head>',
+    '<meta charset="utf-8">',
+    '<title>Just a moment...</title>',
+    '</head>',
+    '<body>Checking your browser: please wait</body>',
+    '</html>',
+    ''
+  ].join('\n')
+
+  it('reports an HTML page from the subscription server as such (#855)', async () => {
+    mocks.axiosGet.mockResolvedValue({
+      status: 200,
+      data: htmlPage,
+      headers: { 'content-type': 'text/html' }
+    })
+
+    await expect(
+      createProfile({ id: 'remote', type: 'remote', name: 'Remote', url: 'https://example.test' })
+    ).rejects.toThrow('returned a web page instead of a profile')
+    expect(readFileSync(join(testDir, 'profiles', 'remote.yaml'), 'utf8')).toBe(oldProfile)
+  })
+
+  it.each([htmlPage, htmlPage.toUpperCase(), '<HTML><body>error</body></HTML>'])(
+    'recognizes a saved HTML page whatever its case (#855)',
+    async (content) => {
+      await expect(parseProfileContent('remote', content)).rejects.toThrow(
+        'contains HTML instead of YAML'
+      )
+    }
+  )
+
   it('keeps the last-known-good profile when semantic validation fails', async () => {
     mocks.checkProfileConfig.mockRejectedValueOnce(new Error("proxy 'missing-group' not found"))
 
@@ -253,6 +289,39 @@ describe('remote profile candidate validation', () => {
     expect(mocks.checkProfileConfig).toHaveBeenCalledOnce()
     expect(readFileSync(join(testDir, 'profiles', 'remote.yaml'), 'utf8')).toBe(newProfile)
     expect(mocks.hotReload).toHaveBeenCalledOnce()
+  })
+})
+
+describe('profile content edited in the UI (#2299)', () => {
+  it('keeps the old file and skips the reload when the core rejects the edited content', async () => {
+    mocks.checkProfileConfig.mockRejectedValueOnce(
+      new Error('proxy 0: decode reality public-key failed')
+    )
+
+    await expect(saveProfileStr('remote', newProfile)).rejects.toThrow(
+      'decode reality public-key failed'
+    )
+
+    expect(readFileSync(join(testDir, 'profiles', 'remote.yaml'), 'utf8')).toBe(oldProfile)
+    expect(mocks.generateProfile).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ profileId: 'remote', updateRuntimeConfig: false })
+    )
+    expect(mocks.hotReload).not.toHaveBeenCalled()
+    expect(mocks.restartCore).not.toHaveBeenCalled()
+  })
+
+  it('writes and hot-reloads the current profile once the core accepts it', async () => {
+    await saveProfileStr('remote', newProfile)
+
+    expect(mocks.checkProfileConfig).toHaveBeenCalledOnce()
+    expect(readFileSync(join(testDir, 'profiles', 'remote.yaml'), 'utf8')).toBe(newProfile)
+    expect(mocks.hotReload).toHaveBeenCalledOnce()
+  })
+
+  it('rejects an unknown profile id without writing anything', async () => {
+    await expect(saveProfileStr('missing', newProfile)).rejects.toThrow('missing')
+    expect(existsSync(join(testDir, 'profiles', 'missing.yaml'))).toBe(false)
   })
 })
 

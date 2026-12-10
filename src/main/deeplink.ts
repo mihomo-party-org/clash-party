@@ -3,7 +3,7 @@ import i18next from 'i18next'
 import { addProfileItem } from './config'
 import { installRemotePlugin, loginPlugin } from './resolve/plugin'
 import { mainWindow } from './window'
-import { safeShowErrorBox } from './utils/init'
+import { showErrorBoxAsync } from './utils/init'
 
 export function findDeepLink(args: string[]): string | undefined {
   return args.find((arg) => {
@@ -32,7 +32,7 @@ export async function handleDeepLink(url: string): Promise<void> {
         mainWindow?.webContents.send('profileConfigUpdated')
         new Notification({ title: i18next.t('profiles.notification.importSuccess') }).show()
       } catch (e) {
-        safeShowErrorBox('profiles.error.importFailed', `${url}\n${e}`)
+        showErrorBoxAsync('profiles.error.importFailed', `${url}\n${e}`)
       }
       break
     }
@@ -46,7 +46,7 @@ export async function handleDeepLink(url: string): Promise<void> {
         plugin = await installRemotePlugin(pluginUrl)
         new Notification({ title: i18next.t('plugins.installed') }).show()
       } catch (e) {
-        safeShowErrorBox('plugins.installFailed', `${e}`)
+        showErrorBoxAsync('plugins.installFailed', `${e}`)
         break
       }
 
@@ -54,7 +54,7 @@ export async function handleDeepLink(url: string): Promise<void> {
         await loginPlugin(plugin.id)
         new Notification({ title: i18next.t('plugins.loginSuccess') }).show()
       } catch (e) {
-        safeShowErrorBox('plugins.loginFailed', `${e}`)
+        showErrorBoxAsync('plugins.loginFailed', `${e}`)
       }
       break
     }

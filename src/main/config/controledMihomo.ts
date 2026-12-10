@@ -15,6 +15,26 @@ const controledMihomoLogger = createLogger('ControledMihomo')
 
 let controledMihomoConfig: Partial<IMihomoConfig> // mihomo.yaml
 const controledMihomoWriteQueue = new WriteQueue()
+let systemDnsSync: Promise<void> = Promise.resolve()
+
+// macOS「自动设置系统 DNS」原本只在核心启停时设置/恢复。TUN 开关只热更新运行中的核心，系统 DNS 不跟随：
+// 开 TUN 后系统仍用路由器 DNS（请求绕过 TUN，拿不到 Fake IP），关 TUN 后也不恢复。
+// 单独排队执行，保证快速开关时设置与恢复的先后顺序，也不让授权弹窗卡住配置写入队列。
+function syncSystemDnsWithTun(enabled: boolean): Promise<void> {
+  systemDnsSync = systemDnsSync.then(async () => {
+    try {
+      const { setPublicDNS, recoverDNS } = await import('../core/dns')
+      if (enabled) await setPublicDNS()
+      else await recoverDNS()
+    } catch (error) {
+      controledMihomoLogger.error(
+        `Failed to ${enabled ? 'set' : 'recover'} system DNS after the TUN switch`,
+        error
+      )
+    }
+  })
+  return systemDnsSync
+}
 
 function cloneDefaultControledMihomoConfig(): Partial<IMihomoConfig> {
   return JSON.parse(JSON.stringify(defaultControledMihomoConfig)) as Partial<IMihomoConfig>
@@ -61,7 +81,8 @@ export async function patchControledMihomoConfig(patch: Partial<IMihomoConfig>):
     const {
       controlDns = DEFAULT_CONTROL_DNS,
       controlSniff = DEFAULT_CONTROL_SNIFF,
-      controlDnsBeforePause
+      controlDnsBeforePause,
+      autoSetDNS = true
     } = appConfig
     const nextConfig = JSON.parse(
       JSON.stringify(controledMihomoConfig || cloneDefaultControledMihomoConfig())
@@ -97,6 +118,8 @@ export async function patchControledMihomoConfig(patch: Partial<IMihomoConfig>):
         delete nextPatch[field]
       }
     }
+
+    const wasTunEnabled = nextConfig.tun?.enable === true
 
     if (nextPatch.hosts) {
       nextConfig.hosts = nextPatch.hosts
@@ -138,6 +161,12 @@ export async function patchControledMihomoConfig(patch: Partial<IMihomoConfig>):
         'Hot patch /configs failed, changes will apply on next restart',
         error
       )
+    }
+
+    // 与核心启停一致：开启时按设置改为公共 DNS，关闭时总是恢复（没有改过时 recoverDNS 什么也不做）
+    const tunEnabled = nextConfig.tun?.enable === true
+    if (tunEnabled !== wasTunEnabled && (!tunEnabled || autoSetDNS)) {
+      void syncSystemDnsWithTun(tunEnabled)
     }
 
     // log-level 改变时重连日志 WebSocket，使新等级立刻生效

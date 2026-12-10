@@ -24,12 +24,13 @@ import {
   mihomoProfileWorkDir,
   mihomoTestDir,
   mihomoWorkConfigPath,
-  mihomoWorkDir
+  mihomoWorkDir,
+  specificCoreDir
 } from '../utils/dirs'
 import { uploadRuntimeConfigIfChanged } from '../resolve/gistApi'
 import { startMonitor } from '../resolve/trafficMonitor'
 import { switchPacSysProxyToManual } from '../sys/sysproxy'
-import { ensureRuntimeFiles, safeShowErrorBox } from '../utils/init'
+import { ensureRuntimeFiles, showErrorBoxAsync } from '../utils/init'
 import { parseAgeSecretKeys } from '../utils/age'
 import i18next from '../../shared/i18n'
 import { managerLogger } from '../utils/logger'
@@ -59,6 +60,7 @@ import {
 import {
   cleanupSocketFile,
   cleanupWindowsNamedPipes,
+  isInaccessibleCoreProcess,
   validateWindowsPipeAccess,
   waitForCoreReady,
   verifyProcessOwner
@@ -451,6 +453,12 @@ async function stopPidFileCore(): Promise<void> {
             // ignore
           }
         }
+      } else if (await isInaccessibleCoreProcess(pid)) {
+        // 提权内核只能由管理员结束：保留 core.pid，以管理员身份运行时再结束它
+        managerLogger.warn(
+          `PID ${pid} is a core running with higher privileges and cannot be stopped without admin rights`
+        )
+        return
       } else {
         managerLogger.info(`PID ${pid} is not a known mihomo process, skipping kill`)
       }
@@ -466,14 +474,18 @@ async function stopPidFileCore(): Promise<void> {
 export function initCoreWatcher(): void {
   if (coreWatcher) return
 
-  coreWatcher = chokidar.watch(path.join(mihomoCoreDir(), 'meta-update'), {})
+  // 内核自我升级会在自身所在目录建 meta-update：随包内核在 sidecar，指定版本内核在数据目录
+  coreWatcher = chokidar.watch(
+    [path.join(mihomoCoreDir(), 'meta-update'), path.join(specificCoreDir(), 'meta-update')],
+    {}
+  )
   coreWatcher.on('unlinkDir', async () => {
     // 等待核心自我更新完成，避免与核心自动重启产生竞态
     await new Promise((resolve) => setTimeout(resolve, 3000))
     try {
       await restartCore(true)
     } catch (e) {
-      safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
+      showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
     }
   })
 
@@ -1271,7 +1283,7 @@ export async function keepCoreAlive(): Promise<boolean> {
     }
     return Boolean(child?.pid)
   } catch (e) {
-    safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
+    showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
     return false
   }
 }

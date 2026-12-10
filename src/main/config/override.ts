@@ -110,6 +110,35 @@ export async function removeOverrideItem(id: string): Promise<void> {
   }
 }
 
+async function downloadOverride(url: string, mixedPort: number): Promise<string> {
+  const download = async (proxy: chromeRequest.RequestOptions['proxy']): Promise<string> => {
+    const res = await chromeRequest.get(url, { proxy, responseType: 'text' })
+    // chromeRequest 对任何状态码都会 resolve，不校验会把 404 错误页当成覆写内容写入
+    if (res.status < 200 || res.status >= 300) {
+      throw Object.assign(new Error(`Override download failed: status ${res.status}`), {
+        status: res.status
+      })
+    }
+    return res.data as string
+  }
+  // 混合端口为 0 表示代理端口已关闭，此时必须直连，否则会拼出 127.0.0.1:0 的代理
+  if (mixedPort === 0) return download(false)
+  try {
+    // 先走本机代理：GitHub raw 这类地址常常要代理才能访问
+    return await download({ protocol: 'http', host: '127.0.0.1', port: mixedPort })
+  } catch (proxyError) {
+    // 内核没在运行（连不上代理端口）或当前节点不通（代理回 502 等）时直连再试一次，
+    // 和订阅下载一样有兜底（#431）。4xx 是地址本身的问题，直连也一样，不再重试
+    const status = (proxyError as { status?: number }).status
+    if (status !== undefined && status < 500) throw proxyError
+    try {
+      return await download(false)
+    } catch {
+      throw proxyError
+    }
+  }
+}
+
 export async function createOverride(item: Partial<IOverrideItem>): Promise<IOverrideItem> {
   const id = item.id || new Date().getTime().toString(16)
   const newItem = {
@@ -126,20 +155,7 @@ export async function createOverride(item: Partial<IOverrideItem>): Promise<IOve
       const { 'mixed-port': mixedPort = DEFAULT_MIHOMO_PORTS.mixed } =
         await getControledMihomoConfig()
       if (!item.url) throw new Error('Empty URL')
-      // 混合端口为 0 表示代理端口已关闭，此时必须直连，否则会拼出 127.0.0.1:0 的代理
-      const proxy =
-        mixedPort === 0
-          ? (false as const)
-          : { protocol: 'http' as const, host: '127.0.0.1', port: mixedPort }
-      const res = await chromeRequest.get(item.url, {
-        proxy,
-        responseType: 'text'
-      })
-      // chromeRequest 对任何状态码都会 resolve，不校验会把 404 错误页当成覆写内容写入
-      if (res.status < 200 || res.status >= 300) {
-        throw new Error(`Override download failed: status ${res.status}`)
-      }
-      const data = res.data as string
+      const data = await downloadOverride(item.url, mixedPort)
       await setOverride(id, newItem.ext, data)
       break
     }
