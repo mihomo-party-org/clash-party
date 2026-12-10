@@ -67,17 +67,32 @@ interface SubStoreServicePorts {
   frontendPort?: number
 }
 
-export function safeShowErrorBox(titleKey: string, message: string): void {
-  let title: string
+function errorTitle(titleKey: string): string {
   try {
-    title = i18next.t(titleKey)
+    const title = i18next.t(titleKey)
     if (!title || title === titleKey) throw new Error('Translation not ready')
+    return title
   } catch {
     const isZh = app.getLocale().startsWith('zh')
     const lang = isZh ? resources['zh-CN'].translation : resources['en-US'].translation
-    title = lang[titleKey] || (isZh ? '错误' : 'Error')
+    return lang[titleKey] || (isZh ? '错误' : 'Error')
   }
-  dialog.showErrorBox(title, message)
+}
+
+// 同步模态框，打开期间主进程停住。只用于弹完就退出的致命错误，或 app ready 之前
+export function safeShowErrorBox(titleKey: string, message: string): void {
+  dialog.showErrorBox(errorTitle(titleKey), message)
+}
+
+// 应用运行中的错误提示。showErrorBox 会卡住主进程：窗口不再重绘（切回去只剩黑框，#1339），
+// 内核输出也没人读。app ready 之前 showMessageBox 不可用，只能退回 showErrorBox
+export function showErrorBoxAsync(titleKey: string, message: string): void {
+  if (!app.isReady()) {
+    safeShowErrorBox(titleKey, message)
+    return
+  }
+  const title = errorTitle(titleKey)
+  dialog.showMessageBox({ type: 'error', title, message: title, detail: message }).catch(() => {})
 }
 
 async function fixDataDirPermissions(): Promise<void> {
