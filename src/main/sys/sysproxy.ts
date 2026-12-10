@@ -305,6 +305,8 @@ async function helperRequest(requestFn: () => Promise<unknown>, maxRetries = 2):
         const helperRegistered = await isHelperServiceRegistered()
         const socketExists = isSocketFileExists()
 
+        // 三种修复都要管理员授权。修复失败（多半是用户在授权框点了取消）就到此为止：
+        // 再试一轮只会马上又弹一次授权框，最后还是报同一个连接错误（#1468）
         if (!helperRunning || !helperRegistered || !fs.existsSync(helperPlistPath)) {
           await proxyLogger.info('Helper service unavailable, repairing...')
           try {
@@ -313,6 +315,7 @@ async function helperRequest(requestFn: () => Promise<unknown>, maxRetries = 2):
             continue
           } catch (startError) {
             await proxyLogger.warn('Failed to start helper service', startError)
+            throw lastError
           }
         } else if (!socketExists) {
           await proxyLogger.info('Socket file missing but helper running, requesting recreation...')
@@ -322,6 +325,7 @@ async function helperRequest(requestFn: () => Promise<unknown>, maxRetries = 2):
             continue
           } catch (signalError) {
             await proxyLogger.warn('Failed to request socket recreation', signalError)
+            throw lastError
           }
         } else {
           await proxyLogger.info('Helper socket is unresponsive, restarting service...')
@@ -331,6 +335,7 @@ async function helperRequest(requestFn: () => Promise<unknown>, maxRetries = 2):
             continue
           } catch (restartError) {
             await proxyLogger.warn('Failed to restart helper service', restartError)
+            throw lastError
           }
         }
       }
