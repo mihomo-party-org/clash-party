@@ -11,6 +11,7 @@ import {
   getProfileImportInfo,
   getProfileConfig,
   getProfileItem,
+  parseProfileContent,
   removeProfileItem,
   saveProfileStr,
   updateProfileConfig,
@@ -227,6 +228,40 @@ describe('remote profile candidate validation', () => {
       createProfile({ id: 'remote', type: 'remote', name: 'Remote', url: 'https://example.test' })
     ).resolves.toMatchObject({ id: 'remote' })
   })
+
+  const htmlPage = [
+    '<!doctype html>',
+    '<html lang="en">',
+    '<head>',
+    '<meta charset="utf-8">',
+    '<title>Just a moment...</title>',
+    '</head>',
+    '<body>Checking your browser: please wait</body>',
+    '</html>',
+    ''
+  ].join('\n')
+
+  it('reports an HTML page from the subscription server as such (#855)', async () => {
+    mocks.axiosGet.mockResolvedValue({
+      status: 200,
+      data: htmlPage,
+      headers: { 'content-type': 'text/html' }
+    })
+
+    await expect(
+      createProfile({ id: 'remote', type: 'remote', name: 'Remote', url: 'https://example.test' })
+    ).rejects.toThrow('returned a web page instead of a profile')
+    expect(readFileSync(join(testDir, 'profiles', 'remote.yaml'), 'utf8')).toBe(oldProfile)
+  })
+
+  it.each([htmlPage, htmlPage.toUpperCase(), '<HTML><body>error</body></HTML>'])(
+    'recognizes a saved HTML page whatever its case (#855)',
+    async (content) => {
+      await expect(parseProfileContent('remote', content)).rejects.toThrow(
+        'contains HTML instead of YAML'
+      )
+    }
+  )
 
   it('keeps the last-known-good profile when semantic validation fails', async () => {
     mocks.checkProfileConfig.mockRejectedValueOnce(new Error("proxy 'missing-group' not found"))
