@@ -151,6 +151,27 @@ describe('switchPacSysProxyToManual', () => {
       expect.anything(),
       expect.anything()
     )
+    // 用户取消了授权框，不能马上再弹一次（#1468）
+    expect(h.execFile).toHaveBeenCalledOnce()
+  })
+
+  it('retries the request once the helper repair worked', async () => {
+    h.sysProxy = { enable: true, mode: 'manual', bypass: [] }
+    h.helperPostError = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+    h.exec.mockImplementation((_command: string, callback: (error: Error) => void) =>
+      callback(new Error('not running'))
+    )
+    h.execFile.mockImplementation(
+      (_file: string, _args: string[], callback: (error: null, stdout: string) => void) => {
+        h.helperPostError = null
+        callback(null, '')
+      }
+    )
+    const { triggerSysProxy } = await load('darwin')
+
+    await expect(triggerSysProxy(true)).resolves.toBeUndefined()
+
+    expect(h.execFile).toHaveBeenCalledOnce()
   })
 
   it('lets the next launch put the PAC address back', async () => {
