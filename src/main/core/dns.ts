@@ -83,6 +83,17 @@ async function setDNS(dns: string, timeout?: number, signal?: AbortSignal): Prom
 let dnsOperations: Promise<unknown> = Promise.resolve()
 // 退出恢复用它作废此前发起的设置公共 DNS 操作，见 recoverDNS
 let publicDNSAbort = new AbortController()
+// 每次调用 setPublicDNS / recoverDNS 都代表最新的目标。还在排队或在等网络恢复的旧操作，
+// 轮到执行时发现已经过时就放弃：否则停止内核时断网推迟的恢复，会在新内核设好公共 DNS
+// 之后才执行，TUN 开着而系统 DNS 停在原来的值（#2352）
+let latestDNSRequest = 0
+
+function cancelDNSRetries(): void {
+  if (setPublicDNSTimer) clearTimeout(setPublicDNSTimer)
+  if (recoverDNSTimer) clearTimeout(recoverDNSTimer)
+  setPublicDNSTimer = null
+  recoverDNSTimer = null
+}
 
 function enqueueDNSOperation(operation: () => Promise<void>): Promise<void> {
   const result = dnsOperations.then(operation, operation)
@@ -92,12 +103,14 @@ function enqueueDNSOperation(operation: () => Promise<void>): Promise<void> {
 
 export function setPublicDNS(): Promise<void> {
   if (process.platform !== 'darwin') return Promise.resolve()
+  cancelDNSRetries()
+  const request = ++latestDNSRequest
   const { signal } = publicDNSAbort
-  return enqueueDNSOperation(() => applyPublicDNS(signal))
+  return enqueueDNSOperation(() => applyPublicDNS(signal, request))
 }
 
-async function applyPublicDNS(signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return
+async function applyPublicDNS(signal: AbortSignal, request: number): Promise<void> {
+  if (signal.aborted || request !== latestDNSRequest) return
   if (net.isOnline()) {
     const currentDNS = await getCurrentDNS()
     if (currentDNS !== publicDNS) {
@@ -113,17 +126,20 @@ async function applyPublicDNS(signal: AbortSignal): Promise<void> {
     }
   } else {
     if (setPublicDNSTimer) clearTimeout(setPublicDNSTimer)
-    setPublicDNSTimer = setTimeout(() => setPublicDNS(), 5000)
+    setPublicDNSTimer = setTimeout(() => {
+      setPublicDNSTimer = null
+      enqueueDNSOperation(() => applyPublicDNS(signal, request))
+    }, 5000)
   }
 }
 
 export async function recoverDNS(options: DNSOperationOptions = {}): Promise<void> {
   if (process.platform !== 'darwin') return
-  if (options.force && setPublicDNSTimer) {
-    clearTimeout(setPublicDNSTimer)
-    setPublicDNSTimer = null
+  cancelDNSRetries()
+  const request = ++latestDNSRequest
+  if (options.timeout === undefined) {
+    return enqueueDNSOperation(() => restoreOriginDNS(options, request))
   }
-  if (options.timeout === undefined) return enqueueDNSOperation(() => restoreOriginDNS(options))
   // 退出清理有时间预算，不能一直等排在前面的操作，所以先作废此前发起的设置公共 DNS 操作：
   // 还没写入的不再写，正在发的请求被取消（包括结束等授权的 osascript）。否则恢复先完成、
   // 旧请求随后写入，系统 DNS 又会变回公共 DNS，而 originDNS 已被清空，再也恢复不回来。
@@ -135,12 +151,14 @@ export async function recoverDNS(options: DNSOperationOptions = {}): Promise<voi
     dnsOperations,
     new Promise((resolve) => (waitTimer = setTimeout(resolve, options.timeout)))
   ]).finally(() => clearTimeout(waitTimer))
-  const result = settled.then(() => restoreOriginDNS(options))
+  const result = settled.then(() => restoreOriginDNS(options, request))
   dnsOperations = result.catch(() => {})
   return result
 }
 
-async function restoreOriginDNS(options: DNSOperationOptions): Promise<void> {
+async function restoreOriginDNS(options: DNSOperationOptions, request: number): Promise<void> {
+  // 强制恢复（退出时）总要执行，不因之后的请求放弃
+  if (!options.force && request !== latestDNSRequest) return
   if (net.isOnline() || options.force) {
     const { originDNS } = await getAppConfig()
     if (originDNS) {
@@ -149,6 +167,9 @@ async function restoreOriginDNS(options: DNSOperationOptions): Promise<void> {
     }
   } else {
     if (recoverDNSTimer) clearTimeout(recoverDNSTimer)
-    recoverDNSTimer = setTimeout(() => recoverDNS(options), 5000)
+    recoverDNSTimer = setTimeout(() => {
+      recoverDNSTimer = null
+      enqueueDNSOperation(() => restoreOriginDNS(options, request))
+    }, 5000)
   }
 }
