@@ -22,6 +22,9 @@ const h = vi.hoisted(() => ({
   setPublicDNS: vi.fn(),
   recoverDNS: vi.fn(),
   showMessageBox: vi.fn(),
+  showNotification: vi.fn(),
+  dismissNotification: vi.fn(),
+  waitForMihomoLogsConnected: vi.fn(),
   emit: vi.fn(),
   warn: vi.fn()
 }))
@@ -71,13 +74,14 @@ vi.mock('../utils/logFile', () => ({
   createCoreLogWritableStream: () => ({ write: vi.fn(), end: vi.fn() })
 }))
 vi.mock('../utils/notification', () => ({
-  dismissNotification: vi.fn(),
-  showNotification: vi.fn()
+  dismissNotification: h.dismissNotification,
+  showNotification: h.showNotification
 }))
 vi.mock('./mihomoApi', () => ({
   patchMihomoConfig: h.patchMihomoConfig,
   mihomoHotReloadConfig: h.mihomoHotReloadConfig,
   getAxios: h.getAxios,
+  waitForMihomoLogsConnected: h.waitForMihomoLogsConnected,
   startMihomoTraffic: vi.fn(),
   startMihomoConnections: vi.fn(),
   startMihomoLogs: vi.fn(),
@@ -107,7 +111,11 @@ vi.mock('./providerWatcher', () => ({
   startProxyProviderWatcher: vi.fn(),
   stopProxyProviderWatcher: vi.fn()
 }))
-vi.mock('./tailscale-auth', () => ({ parseTailscaleLog: () => undefined }))
+import { parseTailscaleLog } from './tailscale-auth'
+vi.mock('./tailscale-auth', async () => {
+  const actual = await vi.importActual<typeof import('./tailscale-auth')>('./tailscale-auth')
+  return { parseTailscaleLog: vi.fn(actual.parseTailscaleLog) }
+})
 vi.mock('child_process', () => ({ spawn: h.spawn, execFile: vi.fn() }))
 // Fake core PIDs must never reach the Windows process priority API.
 vi.mock('os', async (importOriginal) => {
@@ -162,6 +170,10 @@ beforeEach(() => {
   h.warn.mockReset()
   h.emit.mockReset()
   h.showMessageBox.mockReset().mockResolvedValue({ response: 0 })
+  h.showNotification.mockReset()
+  h.dismissNotification.mockReset()
+  h.waitForMihomoLogsConnected.mockReset().mockResolvedValue(true)
+  vi.mocked(parseTailscaleLog).mockClear()
   h.getAppConfig.mockReset().mockResolvedValue({
     core: 'mihomo',
     autoSetDNS: true,
@@ -432,5 +444,150 @@ describe('createTunErrorHandler', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(h.mihomoHotReloadConfig).toHaveBeenCalledTimes(1)
     expect(h.showMessageBox).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('startup log state machine and Tailscale/TUN observer integration', () => {
+  it('completes startup once across same-chunk/split/out-of-order logs and ignores subsequent hot-reload provider logs', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'silent', tun: { enable: false } })
+    h.generateProfile.mockResolvedValue({
+      profileId: 'A',
+      dnsGuard: undefined,
+      effectiveLogLevel: 'silent',
+      startupLogLevelOverridden: true
+    })
+
+    const { startCore, stopCore } = await import('./manager')
+    const transport = process.platform === 'win32' ? 'pipe' : 'unix'
+
+    const startPromises = await (() => {
+      const p = startCore()
+      return vi
+        .waitFor(() => expect(coreProcs).toHaveLength(1))
+        .then(() => {
+          // Out-of-order + same-chunk arrival, split across two pipe chunks
+          coreProcs[0].stdout.emit('data', Buffer.from('Start initial compatible '))
+          coreProcs[0].stdout.emit(
+            'data',
+            Buffer.from(
+              `provider default\nRESTful API ${transport} listening at /test/mihomo.sock\n`
+            )
+          )
+          return p
+        })
+    })()
+
+    expect(startPromises).toHaveLength(1)
+    await startPromises[0]
+
+    expect(h.waitForMihomoLogsConnected).toHaveBeenCalledTimes(1)
+    expect(h.patchMihomoConfig).toHaveBeenCalledTimes(1)
+    expect(h.patchMihomoConfig).toHaveBeenCalledWith({ 'log-level': 'silent' })
+
+    // Simulate runtime switch to info + hot-reload re-emitting provider log
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })
+    h.patchMihomoConfig.mockClear()
+    coreProcs[0].stdout.emit('data', Buffer.from('Start initial compatible provider default\n'))
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+    await stopCore()
+  })
+
+  it('re-reads live log-level before startup restoration so mid-boot user changes are preserved', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'silent', tun: { enable: false } })
+    h.generateProfile.mockResolvedValue({
+      profileId: 'A',
+      dnsGuard: undefined,
+      effectiveLogLevel: 'silent',
+      startupLogLevelOverridden: true
+    })
+
+    const { startCore, stopCore } = await import('./manager')
+    const readyPromise = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+    emitApiReady(coreProcs[0])
+    const startPromises = await readyPromise
+
+    // User changes log-level to debug before initial provider finishes
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'debug', tun: { enable: false } })
+    coreProcs[0].stdout.emit('data', Buffer.from('Start initial compatible provider default\n'))
+    await startPromises[0]
+
+    expect(h.patchMihomoConfig).toHaveBeenCalledWith({ 'log-level': 'debug' })
+    await stopCore()
+  })
+
+  it('does not swallow API readiness when a startup chunk also contains a transient TUN error, and surfaces post-startup permission errors', async () => {
+    const { startCore, stopCore } = await import('./manager')
+    const transport = process.platform === 'win32' ? 'pipe' : 'unix'
+
+    const readyPromise = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+    coreProcs[0].stdout.emit(
+      'data',
+      Buffer.from(
+        `Start TUN listening error: device busy\nRESTful API ${transport} listening at /test/mihomo.sock\n`
+      )
+    )
+    await expect(readyPromise).resolves.toHaveLength(1)
+
+    // Post-startup runtime permission failure must disable TUN and show error dialog
+    coreProcs[0].stdout.emit(
+      'data',
+      Buffer.from('configure tun interface: operation not permitted\n')
+    )
+    await vi.waitFor(() => expect(h.showMessageBox).toHaveBeenCalledTimes(1))
+    expect(h.patchControledMihomoConfig).toHaveBeenCalledWith({ tun: { enable: false } })
+
+    await stopCore()
+  })
+
+  it('delivers Tailscale auth notifications and Running dismissal via /logs observer bus even when stdout is silent, deduplicates across channels, and clears on stopCore', async () => {
+    const { emitCoreApiLog } = await import('./coreLog')
+    const { startCore, stopCore } = await import('./manager')
+
+    const readyPromise = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    emitApiReady(coreProcs[0])
+    await readyPromise
+
+    const loginLine =
+      '[Tailscale](Tailscale) To start this tsnet server, restart with TS_AUTHKEY set, or go to: https://login.tailscale.com/a/silent123'
+    // Emit on both stdout and /logs bus -> deduplicated to 1 notification
+    coreProcs[0].stdout.emit('data', Buffer.from(`${loginLine}\n`))
+    emitCoreApiLog({ type: 'info', payload: loginLine })
+    expect(h.showNotification).toHaveBeenCalledTimes(1)
+    expect(h.showNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'tailscale-auth:https://login.tailscale.com/a/silent123',
+        persistent: true,
+        url: 'https://login.tailscale.com/a/silent123'
+      })
+    )
+
+    // AuthLoop Running completion on /logs bus dismisses the notification even with 0 stdout
+    emitCoreApiLog({
+      type: 'info',
+      payload: '[Tailscale](Tailscale) AuthLoop: state is Running; done'
+    })
+    expect(h.dismissNotification).toHaveBeenCalledWith(
+      'tailscale-auth:https://login.tailscale.com/a/silent123'
+    )
+
+    // Second auth URL cleared by stopCore()
+    emitCoreApiLog({
+      type: 'info',
+      payload:
+        '[Tailscale](NodeB) To start this tsnet server, restart with TS_AUTHKEY set, or go to: https://login.tailscale.com/a/second456'
+    })
+    expect(h.showNotification).toHaveBeenCalledTimes(2)
+
+    await stopCore()
+    expect(h.dismissNotification).toHaveBeenCalledWith(
+      'tailscale-auth:https://login.tailscale.com/a/second456'
+    )
   })
 })

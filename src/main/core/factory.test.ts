@@ -140,3 +140,41 @@ describe('TUN route-exclude-address', () => {
     expect(tun).not.toHaveProperty('route-exclude-address')
   })
 })
+
+describe('startup log-level override scoping', () => {
+  it('preserves silent/warning/error in written config by default for hot-reloads and patches', async () => {
+    const { generateProfile, getRuntimeConfig } = await import('./factory')
+
+    for (const level of ['silent', 'error', 'warning'] as const) {
+      h.controled = { 'log-level': level, tun: { enable: false } }
+      const result = await generateProfile()
+      const diskConfig = parse(h.written) as { 'log-level': string }
+
+      expect(result.effectiveLogLevel).toBe(level)
+      expect(result.startupLogLevelOverridden).toBe(false)
+      expect(diskConfig['log-level']).toBe(level)
+      expect((await getRuntimeConfig())['log-level']).toBe(level)
+    }
+  })
+
+  it('elevates disk log-level to info only when ensureStartupLogLevel is true while keeping runtimeConfig intact', async () => {
+    const { generateProfile, getRuntimeConfig } = await import('./factory')
+
+    h.controled = { 'log-level': 'silent', tun: { enable: false } }
+    const result = await generateProfile(undefined, { ensureStartupLogLevel: true })
+    const diskConfig = parse(h.written) as { 'log-level': string }
+
+    expect(result.effectiveLogLevel).toBe('silent')
+    expect(result.startupLogLevelOverridden).toBe(true)
+    expect(diskConfig['log-level']).toBe('info')
+    expect((await getRuntimeConfig())['log-level']).toBe('silent')
+
+    h.controled = { 'log-level': 'debug', tun: { enable: false } }
+    const debugResult = await generateProfile(undefined, { ensureStartupLogLevel: true })
+    const debugDiskConfig = parse(h.written) as { 'log-level': string }
+
+    expect(debugResult.effectiveLogLevel).toBe('debug')
+    expect(debugResult.startupLogLevelOverridden).toBe(false)
+    expect(debugDiskConfig['log-level']).toBe('debug')
+  })
+})

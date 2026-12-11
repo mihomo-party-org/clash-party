@@ -52,8 +52,21 @@ const h = vi.hoisted(() => ({
   fallbackWrites: [] as string[],
   fallbackStreamCreations: 0,
   ipcPath: '/tmp/test-mihomo.sock',
-  getControledMihomoConfig: vi.fn()
+  getControledMihomoConfig: vi.fn(),
+  clearTailscaleAuthNotifications: vi.fn(),
+  generateProfile: vi.fn(),
+  axiosPut: vi.fn()
 }))
+
+vi.mock('axios', () => ({
+  default: {
+    create: () => ({
+      put: h.axiosPut,
+      interceptors: { response: { use: vi.fn() } }
+    })
+  }
+}))
+vi.mock('../resolve/gistApi', () => ({ scheduleRuntimeConfigUpload: vi.fn() }))
 
 vi.mock('ws', () => ({ default: FakeWebSocket }))
 vi.mock('electron', () => ({ app: { isReady: () => true } }))
@@ -94,12 +107,13 @@ vi.mock('../config', () => ({
   manageSmartOverride: vi.fn()
 }))
 vi.mock('./factory', () => ({
-  generateProfile: vi.fn(),
+  generateProfile: h.generateProfile,
   getRuntimeConfig: vi.fn()
 }))
 vi.mock('./dnsOverrideGuard', () => ({ syncControlDnsAfterApply: vi.fn() }))
 vi.mock('./providerWatcher', () => ({ startProxyProviderWatcher: vi.fn() }))
 vi.mock('./manager', () => ({
+  clearTailscaleAuthNotifications: h.clearTailscaleAuthNotifications,
   getMihomoIpcPath: () => h.ipcPath,
   hasCoreProcess: () => true,
   restartCore: vi.fn()
@@ -112,6 +126,9 @@ beforeEach(() => {
   h.fallbackStreamCreations = 0
   h.ipcPath = '/tmp/test-mihomo.sock'
   h.getControledMihomoConfig.mockReset().mockResolvedValue({ 'log-level': 'info' })
+  h.clearTailscaleAuthNotifications.mockReset()
+  h.generateProfile.mockReset().mockResolvedValue({ profileId: 'A', dnsGuard: undefined })
+  h.axiosPut.mockReset().mockResolvedValue(undefined)
   setProcessCoreLogAttached(true)
 })
 
@@ -221,5 +238,17 @@ describe('mihomoLogs observer subscription and renderer filtering', () => {
     expect(h.fallbackStreamCreations).toBe(1)
     expect(h.fallbackWrites[0]).toContain('level=warning msg="warn-1"')
     expect(h.fallbackWrites[1]).toContain('level=error msg="err-2"')
+  })
+
+  it('clears Tailscale auth notifications on mihomoHotReloadConfig only after PUT /configs succeeds', async () => {
+    const { mihomoHotReloadConfig } = await import('./mihomoApi')
+
+    h.axiosPut.mockRejectedValueOnce(new Error('reload rejected'))
+    await expect(mihomoHotReloadConfig()).rejects.toThrow('reload rejected')
+    expect(h.clearTailscaleAuthNotifications).not.toHaveBeenCalled()
+
+    await mihomoHotReloadConfig()
+    expect(h.generateProfile).toHaveBeenLastCalledWith()
+    expect(h.clearTailscaleAuthNotifications).toHaveBeenCalledTimes(1)
   })
 })

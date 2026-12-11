@@ -20,7 +20,12 @@ import {
 } from './coreLog'
 import { generateProfile, getRuntimeConfig } from './factory'
 import { syncControlDnsAfterApply } from './dnsOverrideGuard'
-import { getMihomoIpcPath, hasCoreProcess, restartCore } from './manager'
+import {
+  clearTailscaleAuthNotifications,
+  getMihomoIpcPath,
+  hasCoreProcess,
+  restartCore
+} from './manager'
 import { startProxyProviderWatcher } from './providerWatcher'
 
 const mihomoApiLogger = createLogger('MihomoApi')
@@ -75,6 +80,7 @@ function clearStreamReconnect(stream: MihomoStreamState): void {
 }
 
 function disposeStreamSocket(ws: WebSocket): void {
+  ws.onopen = null
   ws.onmessage = null
   ws.onclose = null
   ws.onerror = null
@@ -474,6 +480,7 @@ export const mihomoHotReloadConfig = async (): Promise<void> => {
     return
   }
   mihomoApiLogger.info('hot reload config completed')
+  clearTailscaleAuthNotifications()
   void startProxyProviderWatcher()
   try {
     await syncControlDnsAfterApply(dnsGuard)
@@ -615,7 +622,15 @@ function resolveLogsConnectedWaiters(connected: boolean): void {
 }
 
 function writeFallbackCoreLog(log: IMihomoLogInfo): void {
-  fallbackCoreLogStream ??= createCoreLogWritableStream(coreLogPath)
+  if (!fallbackCoreLogStream) {
+    const stream = createCoreLogWritableStream(coreLogPath)
+    stream.on?.('error', () => {
+      if (fallbackCoreLogStream === stream) {
+        fallbackCoreLogStream = null
+      }
+    })
+    fallbackCoreLogStream = stream
+  }
   const timestamp = log.time || new Date().toISOString()
   fallbackCoreLogStream.write(
     `time="${timestamp}" level=${log.type} msg=${JSON.stringify(log.payload)}\n`

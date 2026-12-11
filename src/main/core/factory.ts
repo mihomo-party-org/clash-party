@@ -26,6 +26,7 @@ import { createLogger } from '../utils/logger'
 import { decryptAgeContent } from '../utils/age'
 import { DEFAULT_CONTROL_DNS, DEFAULT_CONTROL_SNIFF } from '../../shared/appConfig'
 import { atomicWriteFile } from '../utils/safeFile'
+import { normalizeCoreLogLevel } from './coreLog'
 import { evaluateDnsOverrideGuard, type DnsOverrideGuardResult } from './dnsOverrideGuard'
 
 const factoryLogger = createLogger('Factory')
@@ -44,12 +45,17 @@ interface GenerateProfileOptions {
   globalOverrideIds?: string[]
   outputPath?: string
   updateRuntimeConfig?: boolean
+  // 仅在非分离的 'log' 启动模式下临时将写入磁盘的配置抬升到 info，以便捕获启动日志；
+  // 热重载、配置 patch、分离启动等路径均保持用户的实际 log-level。
+  ensureStartupLogLevel?: boolean
 }
 
 export interface GenerateProfileResult {
   profileId: string | undefined
   // 随本次配置成功应用后同步。
   dnsGuard: DnsOverrideGuardResult
+  effectiveLogLevel: LogLevel
+  startupLogLevelOverridden: boolean
 }
 
 export async function globalOverrideIdsNow(): Promise<string[]> {
@@ -259,10 +265,14 @@ export async function generateProfile(
     delete partialProfile['external-ui']
     delete partialProfile['external-ui-url']
   }
+  const effectiveLogLevel = normalizeCoreLogLevel(profile['log-level'])
+  profile['log-level'] = effectiveLogLevel
   const nextRuntimeConfigStr = stringify(profile)
   const coreProfile = { ...profile }
-  // 日志解析启动检测需要基础日志；预览和 Gist 保留用户的实际配置。
-  if (['info', 'debug'].includes(coreProfile['log-level']) === false) {
+  const startupLogLevelOverridden =
+    options.ensureStartupLogLevel === true && !['info', 'debug'].includes(effectiveLogLevel)
+  // 日志解析启动检测需要基础日志；热重载、预览和 Gist 保留用户的实际配置。
+  if (startupLogLevelOverridden) {
     coreProfile['log-level'] = 'info'
   }
   const coreConfigStr = stringify(coreProfile)
@@ -278,7 +288,7 @@ export async function generateProfile(
     runtimeConfig = profile
     runtimeConfigStr = nextRuntimeConfigStr
   }
-  return { profileId, dnsGuard }
+  return { profileId, dnsGuard, effectiveLogLevel, startupLogLevelOverridden }
 }
 
 async function applyRuleOverride(
