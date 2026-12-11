@@ -9,7 +9,15 @@ import { calcTraffic } from '../utils/calc'
 import { floatingWindow } from '../resolve/floatingWindow'
 import { recordTrafficUsage } from '../traffic/recorder'
 import { createLogger } from '../utils/logger'
-import { mihomoWorkConfigPath } from '../utils/dirs'
+import { createCoreLogWritableStream } from '../utils/logFile'
+import { coreLogPath, mihomoWorkConfigPath } from '../utils/dirs'
+import {
+  emitCoreApiLog,
+  isProcessCoreLogAttached,
+  normalizeCoreLogLevel,
+  resolveCoreLogSubscriptionLevel,
+  shouldForwardCoreLog
+} from './coreLog'
 import { generateProfile, getRuntimeConfig } from './factory'
 import { syncControlDnsAfterApply } from './dnsOverrideGuard'
 import { getMihomoIpcPath, hasCoreProcess, restartCore } from './manager'
@@ -590,23 +598,113 @@ const mihomoMemory = async (): Promise<void> => {
   }
 }
 
+let currentConfiguredLogLevel: LogLevel = 'info'
+let logsSubscriptionLevel: 'debug' | 'info' | null = null
+let logsEndpointKey = ''
+let logsStartRequestSeq = 0
+let fallbackCoreLogStream: ReturnType<typeof createCoreLogWritableStream> | null = null
+const logsConnectedWaiters = new Set<(connected: boolean) => void>()
+
+function resolveLogsConnectedWaiters(connected: boolean): void {
+  if (logsConnectedWaiters.size === 0) return
+  const waiters = [...logsConnectedWaiters]
+  logsConnectedWaiters.clear()
+  for (const resolve of waiters) {
+    resolve(connected)
+  }
+}
+
+function writeFallbackCoreLog(log: IMihomoLogInfo): void {
+  fallbackCoreLogStream ??= createCoreLogWritableStream(coreLogPath)
+  const timestamp = log.time || new Date().toISOString()
+  fallbackCoreLogStream.write(
+    `time="${timestamp}" level=${log.type} msg=${JSON.stringify(log.payload)}\n`
+  )
+}
+
+export const waitForMihomoLogsConnected = (timeoutMs = 1000): Promise<boolean> => {
+  if (logsStream.active && logsStream.ws?.readyState === WebSocket.OPEN) {
+    return Promise.resolve(true)
+  }
+  if (!logsStream.active || timeoutMs <= 0) {
+    return Promise.resolve(false)
+  }
+
+  return new Promise<boolean>((resolve) => {
+    let timer: NodeJS.Timeout | null = null
+    const finish = (connected: boolean): void => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      logsConnectedWaiters.delete(finish)
+      resolve(connected)
+    }
+
+    logsConnectedWaiters.add(finish)
+    timer = setTimeout(() => finish(false), timeoutMs)
+  })
+}
+
 export const startMihomoLogs = async (): Promise<void> => {
-  activateStream(logsStream)
-  await mihomoLogs()
+  const requestSeq = ++logsStartRequestSeq
+  logsStream.active = true
+  logsStream.retry = MAX_RETRY
+  clearStreamReconnect(logsStream)
+  const observedGeneration = logsStream.generation
+
+  const config = await getControledMihomoConfig()
+  if (
+    !logsStream.active ||
+    requestSeq !== logsStartRequestSeq ||
+    logsStream.generation !== observedGeneration
+  ) {
+    return
+  }
+
+  const configuredLevel = normalizeCoreLogLevel(config?.['log-level'])
+  const nextSubscriptionLevel = resolveCoreLogSubscriptionLevel(configuredLevel)
+  const endpointKey = getMihomoIpcPath()
+  currentConfiguredLogLevel = configuredLevel
+
+  if (
+    logsStream.ws &&
+    (logsStream.ws.readyState === WebSocket.OPEN ||
+      logsStream.ws.readyState === WebSocket.CONNECTING) &&
+    logsSubscriptionLevel === nextSubscriptionLevel &&
+    logsEndpointKey === endpointKey
+  ) {
+    return
+  }
+
+  openMihomoLogsSocket(nextSubscriptionLevel)
 }
 
 export const stopMihomoLogs = (): void => {
+  logsStartRequestSeq++
+  logsSubscriptionLevel = null
+  logsEndpointKey = ''
   stopStream(logsStream)
+  resolveLogsConnectedWaiters(false)
 }
 
-const mihomoLogs = async (): Promise<void> => {
-  const generation = beginStreamConnection(logsStream)
-  if (generation === null) return
+function openMihomoLogsSocket(
+  subscriptionLevel: 'debug' | 'info',
+  existingGeneration?: number
+): void {
+  const generation = existingGeneration ?? beginStreamConnection(logsStream)
+  if (generation === null || !isCurrentStream(logsStream, generation)) return
 
-  const { 'log-level': logLevel = 'info' } = await getControledMihomoConfig()
-
-  const { ws } = createMihomoWebSocket(`/logs?level=${logLevel}`)
+  const { ws, ipcPath } = createMihomoWebSocket(`/logs?level=${subscriptionLevel}`)
   logsStream.ws = ws
+  logsSubscriptionLevel = subscriptionLevel
+  logsEndpointKey = ipcPath
+
+  ws.onopen = (): void => {
+    if (!isCurrentStream(logsStream, generation)) return
+    logsStream.retry = MAX_RETRY
+    resolveLogsConnectedWaiters(true)
+  }
 
   ws.onmessage = (e): void => {
     if (!isCurrentStream(logsStream, generation)) return
@@ -614,7 +712,22 @@ const mihomoLogs = async (): Promise<void> => {
     const data = e.data as string
     logsStream.retry = MAX_RETRY
     try {
-      mainWindow?.webContents.send('mihomoLogs', JSON.parse(data) as IMihomoLogInfo)
+      const parsed = JSON.parse(data) as IMihomoLogInfo
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        typeof parsed.type !== 'string' ||
+        typeof parsed.payload !== 'string'
+      ) {
+        return
+      }
+      emitCoreApiLog(parsed)
+      if (shouldForwardCoreLog(parsed.type, currentConfiguredLogLevel)) {
+        mainWindow?.webContents.send('mihomoLogs', parsed)
+        if (!isProcessCoreLogAttached()) {
+          writeFallbackCoreLog(parsed)
+        }
+      }
     } catch {
       // ignore
     }
@@ -629,6 +742,18 @@ const mihomoLogs = async (): Promise<void> => {
   ws.onerror = (): void => {
     closeErroredStreamSocket(logsStream, generation, ws)
   }
+}
+
+const mihomoLogs = async (): Promise<void> => {
+  const generation = beginStreamConnection(logsStream)
+  if (generation === null) return
+
+  const config = await getControledMihomoConfig()
+  if (!isCurrentStream(logsStream, generation)) return
+
+  const configuredLevel = normalizeCoreLogLevel(config?.['log-level'])
+  currentConfiguredLogLevel = configuredLevel
+  openMihomoLogsSocket(resolveCoreLogSubscriptionLevel(configuredLevel), generation)
 }
 
 export const startMihomoConnections = async (): Promise<void> => {

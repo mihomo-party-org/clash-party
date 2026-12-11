@@ -1,0 +1,225 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setProcessCoreLogAttached, subscribeCoreApiLogs } from './coreLog'
+
+class FakeWebSocket {
+  static readonly CONNECTING = 0
+  static readonly OPEN = 1
+  static readonly CLOSING = 2
+  static readonly CLOSED = 3
+
+  readonly url: string
+  readyState = FakeWebSocket.CONNECTING
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  onclose: (() => void) | null = null
+  onerror: ((error?: unknown) => void) | null = null
+  closedCount = 0
+  terminatedCount = 0
+
+  constructor(url: string) {
+    this.url = url
+    h.sockets.push(this)
+  }
+
+  open(): void {
+    this.readyState = FakeWebSocket.OPEN
+    this.onopen?.()
+  }
+
+  emitFrame(frame: unknown): void {
+    this.onmessage?.({ data: typeof frame === 'string' ? frame : JSON.stringify(frame) })
+  }
+
+  close(): void {
+    this.closedCount++
+    this.readyState = FakeWebSocket.CLOSED
+    this.onclose?.()
+  }
+
+  terminate(): void {
+    this.terminatedCount++
+    this.readyState = FakeWebSocket.CLOSED
+  }
+
+  removeAllListeners(): void {
+    // match ws API used by disposeStreamSocket
+  }
+}
+
+const h = vi.hoisted(() => ({
+  sockets: [] as FakeWebSocket[],
+  rendererLogs: [] as IMihomoLogInfo[],
+  fallbackWrites: [] as string[],
+  fallbackStreamCreations: 0,
+  ipcPath: '/tmp/test-mihomo.sock',
+  getControledMihomoConfig: vi.fn()
+}))
+
+vi.mock('ws', () => ({ default: FakeWebSocket }))
+vi.mock('electron', () => ({ app: { isReady: () => true } }))
+vi.mock('../window', () => ({
+  mainWindow: {
+    isVisible: () => true,
+    webContents: {
+      send: (channel: string, payload: IMihomoLogInfo) => {
+        if (channel === 'mihomoLogs') h.rendererLogs.push(payload)
+      }
+    }
+  }
+}))
+vi.mock('../resolve/tray', () => ({ tray: null }))
+vi.mock('../resolve/floatingWindow', () => ({ floatingWindow: null }))
+vi.mock('../traffic/recorder', () => ({ recordTrafficUsage: vi.fn() }))
+vi.mock('../utils/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
+}))
+vi.mock('../utils/logFile', () => ({
+  createCoreLogWritableStream: () => {
+    h.fallbackStreamCreations++
+    return {
+      write: (chunk: string) => {
+        h.fallbackWrites.push(chunk)
+        return true
+      }
+    }
+  }
+}))
+vi.mock('../utils/dirs', () => ({
+  coreLogPath: () => '/tmp/core.log',
+  mihomoWorkConfigPath: () => '/tmp/work/config.yaml'
+}))
+vi.mock('../config', () => ({
+  getAppConfig: vi.fn().mockResolvedValue({}),
+  getControledMihomoConfig: h.getControledMihomoConfig,
+  manageSmartOverride: vi.fn()
+}))
+vi.mock('./factory', () => ({
+  generateProfile: vi.fn(),
+  getRuntimeConfig: vi.fn()
+}))
+vi.mock('./dnsOverrideGuard', () => ({ syncControlDnsAfterApply: vi.fn() }))
+vi.mock('./providerWatcher', () => ({ startProxyProviderWatcher: vi.fn() }))
+vi.mock('./manager', () => ({
+  getMihomoIpcPath: () => h.ipcPath,
+  hasCoreProcess: () => true,
+  restartCore: vi.fn()
+}))
+
+beforeEach(() => {
+  h.sockets.length = 0
+  h.rendererLogs.length = 0
+  h.fallbackWrites.length = 0
+  h.fallbackStreamCreations = 0
+  h.ipcPath = '/tmp/test-mihomo.sock'
+  h.getControledMihomoConfig.mockReset().mockResolvedValue({ 'log-level': 'info' })
+  setProcessCoreLogAttached(true)
+})
+
+afterEach(async () => {
+  const { stopMihomoLogs } = await import('./mihomoApi')
+  stopMihomoLogs()
+  setProcessCoreLogAttached(false)
+})
+
+describe('mihomoLogs observer subscription and renderer filtering', () => {
+  it('subscribes at info+ when user level is silent/warning/error so Tailscale and TUN observers still receive events', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'silent' })
+    const observed: IMihomoLogInfo[] = []
+    const unsubscribe = subscribeCoreApiLogs((log) => observed.push(log))
+
+    try {
+      const { startMihomoLogs, waitForMihomoLogsConnected } = await import('./mihomoApi')
+      await startMihomoLogs()
+
+      expect(h.sockets).toHaveLength(1)
+      expect(h.sockets[0].url).toBe('ws://localhost/logs?level=info')
+
+      const waitPromise = waitForMihomoLogsConnected(500)
+      h.sockets[0].open()
+      await expect(waitPromise).resolves.toBe(true)
+
+      const tailscaleFrame: IMihomoLogInfo = {
+        type: 'info',
+        payload:
+          '[Tailscale](Tailscale) To start this tsnet server, restart with TS_AUTHKEY set, or go to: https://login.tailscale.com/a/xyz'
+      }
+      const tunErrorFrame: IMihomoLogInfo = {
+        type: 'error',
+        payload: 'Start TUN listening error: device busy'
+      }
+
+      h.sockets[0].emitFrame(tailscaleFrame)
+      h.sockets[0].emitFrame(tunErrorFrame)
+
+      expect(observed).toEqual([tailscaleFrame, tunErrorFrame])
+      expect(h.rendererLogs).toEqual([])
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('updates filter threshold in-place without reconnecting across info/warning/error/silent, and reconnects only for debug', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info' })
+    const { startMihomoLogs } = await import('./mihomoApi')
+
+    await startMihomoLogs()
+    expect(h.sockets).toHaveLength(1)
+    const firstSocket = h.sockets[0]
+    firstSocket.open()
+
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'error' })
+    await startMihomoLogs()
+    expect(h.sockets).toHaveLength(1)
+    expect(firstSocket.closedCount).toBe(0)
+
+    firstSocket.emitFrame({ type: 'warning', payload: 'suppressed warning' })
+    firstSocket.emitFrame({ type: 'error', payload: 'forwarded error' })
+    expect(h.rendererLogs).toEqual([{ type: 'error', payload: 'forwarded error' }])
+
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'debug' })
+    await startMihomoLogs()
+    expect(h.sockets).toHaveLength(2)
+    expect(firstSocket.closedCount).toBe(1)
+    expect(h.sockets[1].url).toBe('ws://localhost/logs?level=debug')
+  })
+
+  it('does not leak an orphaned WebSocket when stopMihomoLogs runs during async config read', async () => {
+    let resolveConfig!: (cfg: Partial<IMihomoConfig>) => void
+    h.getControledMihomoConfig.mockReturnValue(
+      new Promise<Partial<IMihomoConfig>>((resolve) => {
+        resolveConfig = resolve
+      })
+    )
+
+    const { startMihomoLogs, stopMihomoLogs } = await import('./mihomoApi')
+    const startPromise = startMihomoLogs()
+    stopMihomoLogs()
+    resolveConfig({ 'log-level': 'info' })
+    await startPromise
+
+    expect(h.sockets).toHaveLength(0)
+  })
+
+  it('writes filtered fallback core logs reusing a single stream only when process output is unattached', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'warning' })
+    const { startMihomoLogs } = await import('./mihomoApi')
+    await startMihomoLogs()
+    h.sockets[0].open()
+
+    // Attached process stream -> no duplicate fallback file writes
+    setProcessCoreLogAttached(true)
+    h.sockets[0].emitFrame({ type: 'error', payload: 'already written by stdout' })
+    expect(h.fallbackWrites).toHaveLength(0)
+
+    // Unattached (e.g. attached detached core without stdout) -> writes filtered frames reusing 1 stream
+    setProcessCoreLogAttached(false)
+    h.sockets[0].emitFrame({ type: 'info', payload: 'filtered out by warning' })
+    h.sockets[0].emitFrame({ type: 'warning', payload: 'warn-1' })
+    h.sockets[0].emitFrame({ type: 'error', payload: 'err-2' })
+
+    expect(h.fallbackWrites).toHaveLength(2)
+    expect(h.fallbackStreamCreations).toBe(1)
+    expect(h.fallbackWrites[0]).toContain('level=warning msg="warn-1"')
+    expect(h.fallbackWrites[1]).toContain('level=error msg="err-2"')
+  })
+})
