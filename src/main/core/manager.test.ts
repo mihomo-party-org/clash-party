@@ -109,6 +109,11 @@ vi.mock('./providerWatcher', () => ({
 }))
 vi.mock('./tailscale-auth', () => ({ parseTailscaleLog: () => undefined }))
 vi.mock('child_process', () => ({ spawn: h.spawn, execFile: vi.fn() }))
+// Fake core PIDs must never reach the Windows process priority API.
+vi.mock('os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('os')>()
+  return { ...actual, default: { ...actual, setPriority: vi.fn() } }
+})
 
 interface FakeProc extends EventEmitter {
   pid: number
@@ -144,7 +149,8 @@ function createFakeProcess(): FakeProc {
 }
 
 function emitApiReady(proc: FakeProc): void {
-  proc.stdout.emit('data', Buffer.from('RESTful API unix listening at /test/mihomo.sock\n'))
+  const transport = process.platform === 'win32' ? 'pipe' : 'unix'
+  proc.stdout.emit('data', Buffer.from(`RESTful API ${transport} listening at /test/mihomo.sock\n`))
 }
 
 beforeEach(() => {
