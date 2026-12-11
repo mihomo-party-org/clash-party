@@ -1,10 +1,9 @@
-import { ChildProcess, execFile, spawn } from 'child_process'
+import { execFile } from 'child_process'
 import { randomUUID } from 'crypto'
-import { readFile, mkdir, rm, writeFile } from 'fs/promises'
+import { readFile, mkdir, rm } from 'fs/promises'
 import { promisify } from 'util'
 import { setTimeout as delay } from 'timers/promises'
 import path from 'path'
-import os from 'os'
 import { existsSync, watch, type FSWatcher as NodeFSWatcher } from 'fs'
 import chokidar, { type FSWatcher as ChokidarWatcher } from 'chokidar'
 import { app, dialog, ipcMain, net } from 'electron'
@@ -31,7 +30,6 @@ import { uploadRuntimeConfigIfChanged } from '../resolve/gistApi'
 import { startMonitor } from '../resolve/trafficMonitor'
 import { switchPacSysProxyToManual } from '../sys/sysproxy'
 import { ensureRuntimeFiles, safeShowErrorBox } from '../utils/init'
-import { parseAgeSecretKeys } from '../utils/age'
 import i18next from '../../shared/i18n'
 import { managerLogger } from '../utils/logger'
 import { createCoreLogWritableStream } from '../utils/logFile'
@@ -58,7 +56,8 @@ import {
   subscribeCoreApiLogs,
   type CoreOutputSession
 } from './coreLog'
-import { controllerCliArgs, formatControllerEndpoint, type ControllerEndpoint } from './controller'
+import { formatControllerEndpoint, type ControllerEndpoint } from './controller'
+import { buildCoreEnv, launchDirectCore, type CoreProcessLease } from './launcher'
 import { generateProfile } from './factory'
 import { syncControlDnsAfterApply, type DnsOverrideGuardResult } from './dnsOverrideGuard'
 import { syncSmartModelToTestDir } from './smartModel'
@@ -114,21 +113,14 @@ const coreStartupLogsConnectTimeoutMs = 1000
 const coreProcessNames = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
 const tailscaleAuthNotificationKeyPrefix = 'tailscale-auth:'
 
-// 核心进程状态
-interface CoreProcessWatchdog {
-  process: ChildProcess
-  corePid: number
-}
-
 interface TunErrorHandler {
   handle: (line: string) => Promise<void>
   dispose: () => void
 }
 
-let child: ChildProcess | null = null
-let coreProcessWatchdog: CoreProcessWatchdog | null = null
+let activeLease: CoreProcessLease | null = null
+let activeLeaseUnsubscribe: (() => void) | null = null
 let activeOutputSession: CoreOutputSession | null = null
-let activeControllerEndpoint: ControllerEndpoint | null = null
 let isRestarting = false
 let coreOperationPhase: 'initializing' | 'ready' | 'blocked' | 'shutting-down' = 'ready'
 let coreOperationTail: Promise<void> = Promise.resolve()
@@ -164,11 +156,11 @@ interface CoreStartupHook {
 
 interface CoreHookWaiter {
   promise: Promise<void>
-  attachProcess: (process: ChildProcess) => void
+  cancel: (reason?: unknown) => void
 }
 
 export function hasCoreProcess(): boolean {
-  return Boolean(child && !child.killed && child.exitCode === null && child.signalCode === null)
+  return Boolean(activeLease?.isRunning())
 }
 
 export function beginCoreInitialization(): void {
@@ -211,60 +203,6 @@ function runCoreOperation<T>(operation: () => Promise<T>): Promise<T> {
 function cancelAutomaticRestart(): void {
   automaticRestartController?.abort()
   automaticRestartController = null
-}
-
-function stopCoreProcessWatchdog(corePid?: number): void {
-  const watchdog = coreProcessWatchdog
-  if (!watchdog || (corePid !== undefined && watchdog.corePid !== corePid)) return
-
-  coreProcessWatchdog = null
-  if (watchdog.process.pid) {
-    try {
-      process.kill(-watchdog.process.pid, 'SIGKILL')
-    } catch {
-      // The watchdog has already exited.
-    }
-  }
-  watchdog.process.stdin?.destroy()
-}
-
-function startCoreProcessWatchdog(proc: ChildProcess, detached: boolean): void {
-  if (process.platform !== 'linux' || detached || !proc.pid) return
-
-  stopCoreProcessWatchdog()
-
-  const corePid = proc.pid
-  const watchdogProcess = spawn(
-    'sh',
-    ['-c', 'cat >/dev/null; kill -9 "$1" 2>/dev/null', 'mihomo-core-watchdog', `${corePid}`],
-    {
-      stdio: ['pipe', 'ignore', 'ignore'],
-      detached: true
-    }
-  )
-  coreProcessWatchdog = { process: watchdogProcess, corePid }
-
-  const watchdogStdin = watchdogProcess.stdin as typeof watchdogProcess.stdin & {
-    unref?: () => void
-  }
-  watchdogStdin.unref?.()
-  watchdogProcess.unref()
-
-  watchdogProcess.once('error', (error) => {
-    if (coreProcessWatchdog?.process === watchdogProcess) {
-      coreProcessWatchdog = null
-    }
-    watchdogProcess.stdin.destroy()
-    managerLogger.warn('Failed to start core process watchdog', error)
-  })
-  watchdogProcess.once('exit', (code, signal) => {
-    if (coreProcessWatchdog?.process !== watchdogProcess) return
-
-    coreProcessWatchdog = null
-    managerLogger.warn(
-      `Core process watchdog exited unexpectedly, code: ${code}, signal: ${signal}`
-    )
-  })
 }
 
 function shellQuote(value: string): string {
@@ -368,7 +306,6 @@ async function createCoreStartupHook(): Promise<CoreStartupHook> {
 function createCoreHookWaiter(hook: CoreStartupHook): CoreHookWaiter {
   let watcher: NodeFSWatcher | undefined
   let timer: NodeJS.Timeout | undefined
-  let attachedProcess: ChildProcess | undefined
   let completed = false
 
   let resolvePromise: () => void
@@ -383,10 +320,6 @@ function createCoreHookWaiter(hook: CoreStartupHook): CoreHookWaiter {
       watcher.close()
       watcher = undefined
     }
-    if (attachedProcess) {
-      attachedProcess.off('close', handleClose)
-      attachedProcess = undefined
-    }
   }
 
   const complete = (error?: unknown): void => {
@@ -398,10 +331,6 @@ function createCoreHookWaiter(hook: CoreStartupHook): CoreHookWaiter {
     } else {
       resolvePromise()
     }
-  }
-
-  const handleClose = (code: number | null, signal: NodeJS.Signals | null): void => {
-    complete(new Error(`Core startup failed before post-up, code: ${code}, signal: ${signal}`))
   }
 
   const promise = new Promise<void>((resolve, reject) => {
@@ -424,9 +353,8 @@ function createCoreHookWaiter(hook: CoreStartupHook): CoreHookWaiter {
 
   return {
     promise,
-    attachProcess: (process) => {
-      attachedProcess = process
-      attachedProcess.once('close', handleClose)
+    cancel: (reason) => {
+      complete(reason ?? new Error('Core post-up waiter cancelled'))
     }
   }
 }
@@ -521,25 +449,13 @@ export function buildDirectControllerEndpoint(): ControllerEndpoint {
     return { type: 'pipe', pipePath }
   }
 
-  const uid = process.getuid?.() || 'unknown'
+  const uid = process.getuid?.() ?? 'unknown'
   const processId = process.pid
   return { type: 'unix', socketPath: `/tmp/mihomo-party-${uid}-${processId}.sock` }
 }
 
 export const getMihomoControllerEndpoint = (): ControllerEndpoint => {
-  return activeControllerEndpoint ?? buildDirectControllerEndpoint()
-}
-
-export const setActiveControllerEndpoint = (endpoint: ControllerEndpoint | null): void => {
-  activeControllerEndpoint = endpoint
-}
-
-// 动态生成 IPC 路径（兼容旧调用方）
-export const getMihomoIpcPath = (): string => {
-  const endpoint = getMihomoControllerEndpoint()
-  if (endpoint.type === 'unix') return endpoint.socketPath
-  if (endpoint.type === 'pipe') return endpoint.pipePath
-  return `${endpoint.host}:${endpoint.port}`
+  return activeLease?.controller ?? buildDirectControllerEndpoint()
 }
 
 // 核心配置接口
@@ -558,21 +474,6 @@ interface CoreConfig {
   startupMode: CoreStartupMode
   startupHook?: CoreStartupHook
   dnsGuard: DnsOverrideGuardResult
-}
-
-function buildCoreEnv(safePath?: string, ageSecretKey?: string): NodeJS.ProcessEnv {
-  const env = { ...process.env }
-  const normalizedAgeSecretKey = parseAgeSecretKeys(ageSecretKey).join('\n')
-  if (normalizedAgeSecretKey) {
-    env.CLASH_AGE_SECRET_KEY = normalizedAgeSecretKey
-  }
-  if (!safePath) return env
-
-  const existingSafePaths = env.SAFE_PATHS?.split(path.delimiter).filter(Boolean) ?? []
-  env.SAFE_PATHS = existingSafePaths.includes(safePath)
-    ? existingSafePaths.join(path.delimiter)
-    : [...existingSafePaths, safePath].join(path.delimiter)
-  return env
 }
 
 // 准备核心配置
@@ -631,7 +532,6 @@ async function prepareCore(detached: boolean, skipStop = false): Promise<CoreCon
   }
 
   const controllerEndpoint = buildDirectControllerEndpoint()
-  activeControllerEndpoint = controllerEndpoint
   managerLogger.info(`Using controller endpoint: ${formatControllerEndpoint(controllerEndpoint)}`)
 
   if (controllerEndpoint.type === 'pipe') {
@@ -659,8 +559,7 @@ async function prepareCore(detached: boolean, skipStop = false): Promise<CoreCon
   }
 }
 
-// 启动核心进程
-function spawnCoreProcess(config: CoreConfig): ChildProcess {
+function launchCoreLease(config: CoreConfig): CoreProcessLease {
   const {
     corePath,
     workDir,
@@ -673,28 +572,23 @@ function spawnCoreProcess(config: CoreConfig): ChildProcess {
     startupHook
   } = config
 
-  const args = ['-d', workDir, ...controllerCliArgs(controllerEndpoint)]
   if (startupHook) {
-    args.push('-post-up', startupHook.postUpCommand, '-post-down', startupHook.postDownCommand)
     managerLogger.info(`Core startup mode: post-up, post-up command: ${startupHook.postUpCommand}`)
   } else if (!detached) {
     managerLogger.info(`Core startup mode: ${startupMode}`)
   }
 
-  const proc = spawn(corePath, args, {
+  return launchDirectCore({
+    corePath,
+    workDir,
+    safePath,
+    controller: controllerEndpoint,
+    cpuPriority,
+    ageSecretKey,
     detached,
-    stdio: detached ? 'ignore' : undefined,
-    env: buildCoreEnv(safePath, ageSecretKey)
+    postUpCommand: startupHook?.postUpCommand,
+    postDownCommand: startupHook?.postDownCommand
   })
-
-  if (process.platform === 'win32' && proc.pid) {
-    os.setPriority(
-      proc.pid,
-      os.constants.priority[cpuPriority as keyof typeof os.constants.priority]
-    )
-  }
-
-  return proc
 }
 
 export interface CompleteCoreStartupOptions {
@@ -838,7 +732,7 @@ async function resolveCurrentConfiguredLogLevel(fallback: LogLevel): Promise<Log
 
 // 设置核心进程事件监听
 function setupCoreListeners(
-  proc: ChildProcess,
+  lease: CoreProcessLease,
   config: CoreConfig,
   hookWaiter: CoreHookWaiter | undefined,
   resolve: (value: Promise<void>[]) => void,
@@ -863,7 +757,7 @@ function setupCoreListeners(
       : undefined
 
   const isCurrentAttemptActive = (): boolean =>
-    child === proc && coreOperationPhase !== 'shutting-down'
+    activeLease === lease && coreOperationPhase !== 'shutting-down'
 
   const coreLogStream = createCoreLogWritableStream(coreLogPath)
   coreLogStream.on?.('error', () => {})
@@ -912,12 +806,13 @@ function setupCoreListeners(
     if (startupSettled) return
     startupSettled = true
     if (startupTimer) clearTimeout(startupTimer)
+    hookWaiter?.cancel(reason)
     detachOutputSession()
-    if (child === proc) {
-      child = null
-      activeControllerEndpoint = null
-      proc.kill('SIGTERM')
-      stopCoreProcessWatchdog(proc.pid)
+    if (activeLease === lease) {
+      activeLease = null
+      activeLeaseUnsubscribe?.()
+      activeLeaseUnsubscribe = null
+      void lease.stop({ timeoutMs: coreShutdownTimeout }).catch(() => {})
     }
     reject(reason)
   }
@@ -937,54 +832,67 @@ function setupCoreListeners(
     void startProxyProviderWatcher()
   }
 
-  proc.once('error', (error) => {
-    managerLogger.error('Core process error', error)
-    rejectStartup(new Error(`Failed to start core process: ${error.message}`))
-  })
-
   activeTunErrorHandler?.dispose()
   const tunErrorHandler = createTunErrorHandler(isCurrentAttemptActive)
   activeTunErrorHandler = tunErrorHandler
 
-  proc.on('close', async (code, signal) => {
-    detachOutputSession()
-    tunErrorHandler.dispose()
-    if (activeTunErrorHandler === tunErrorHandler) {
-      activeTunErrorHandler = null
-    }
-    managerLogger.info(`Core closed, code: ${code}, signal: ${signal}`)
-    stopCoreProcessWatchdog(proc.pid)
-
-    if (child === proc) {
-      child = null
-      activeControllerEndpoint = null
-    }
-
-    if (coreOperationPhase === 'shutting-down') {
-      rejectStartup(new Error('Core closed because the application is shutting down'))
-      return
-    }
-
-    if (isRestarting) {
-      managerLogger.info('Core closed during restart, skipping auto-restart')
-      rejectStartup(new Error('Core startup was interrupted by restart'))
-      return
-    }
-
-    if (coreOperationPhase === 'ready') {
-      managerLogger.info('Try Restart Core after unexpected exit')
-      try {
-        await restartCoreAfterUnexpectedExit()
-        resolveStartup([])
-      } catch (error) {
-        managerLogger.error('Automatic core recovery failed', error)
-        rejectStartup(error)
+  activeLeaseUnsubscribe?.()
+  const unsubscribe = lease.subscribe({
+    onOutputChunk: (stream, chunk) => {
+      outputSession.pushChunk(stream, chunk)
+    },
+    onOutputLine: (stream, line) => {
+      outputSession.pushLine(stream, line)
+    },
+    onError: (error) => {
+      managerLogger.error('Core process error', error)
+      rejectStartup(new Error(`Failed to start core process: ${error.message}`))
+    },
+    onExit: async (code, signal) => {
+      if (activeLeaseUnsubscribe === unsubscribe) {
+        activeLeaseUnsubscribe = null
       }
-    } else {
-      await runCoreOperation(() => stopCoreInternal())
-      rejectStartup(new Error(`Core exited before startup completed, code: ${code}`))
+      hookWaiter?.cancel(
+        new Error(`Core startup failed before post-up, code: ${code}, signal: ${signal}`)
+      )
+      detachOutputSession()
+      tunErrorHandler.dispose()
+      if (activeTunErrorHandler === tunErrorHandler) {
+        activeTunErrorHandler = null
+      }
+      managerLogger.info(`Core closed, code: ${code}, signal: ${signal}`)
+
+      if (activeLease === lease) {
+        activeLease = null
+      }
+
+      if (coreOperationPhase === 'shutting-down') {
+        rejectStartup(new Error('Core closed because the application is shutting down'))
+        return
+      }
+
+      if (isRestarting) {
+        managerLogger.info('Core closed during restart, skipping auto-restart')
+        rejectStartup(new Error('Core startup was interrupted by restart'))
+        return
+      }
+
+      if (coreOperationPhase === 'ready') {
+        managerLogger.info('Try Restart Core after unexpected exit')
+        try {
+          await restartCoreAfterUnexpectedExit()
+          resolveStartup([])
+        } catch (error) {
+          managerLogger.error('Automatic core recovery failed', error)
+          rejectStartup(error)
+        }
+      } else {
+        await runCoreOperation(() => stopCoreInternal())
+        rejectStartup(new Error(`Core exited before startup completed, code: ${code}`))
+      }
     }
   })
+  activeLeaseUnsubscribe = unsubscribe
 
   const maybeRunLogStartupCompletion = (): void => {
     if (
@@ -1093,13 +1001,6 @@ function setupCoreListeners(
     maybeRunLogStartupCompletion()
   }
 
-  proc.stdout?.on('data', (data: Buffer | string) => {
-    outputSession.pushChunk('stdout', data)
-  })
-  proc.stderr?.on('data', (data: Buffer | string) => {
-    outputSession.pushChunk('stderr', data)
-  })
-
   if (startupMode === 'post-up') {
     if (!hookWaiter) {
       rejectStartup(new Error('Core post-up startup mode requires a startup hook'))
@@ -1143,21 +1044,18 @@ async function startCoreInternal(detached = false, skipStop = false): Promise<Co
   const config = await prepareCore(detached, skipStop)
   ensureNotShuttingDown()
   const hookWaiter = config.startupHook ? createCoreHookWaiter(config.startupHook) : undefined
-  const proc = spawnCoreProcess(config)
-  hookWaiter?.attachProcess(proc)
-  child = proc
-  startCoreProcessWatchdog(proc, detached)
+  const lease = launchCoreLease(config)
+  activeLease = lease
 
   if (detached) {
     managerLogger.info(
-      `Core process detached successfully on ${process.platform}, PID: ${proc.pid}`
+      `Core process detached successfully on ${process.platform}, PID: ${lease.pid}`
     )
-    proc.unref()
     return { readiness: Promise.resolve([new Promise(() => {})]) }
   }
 
   const readiness = new Promise<Promise<void>[]>((resolve, reject) => {
-    setupCoreListeners(proc, config, hookWaiter, resolve, reject)
+    setupCoreListeners(lease, config, hookWaiter, resolve, reject)
   }).then(async (value) => {
     // API 就绪后同步本次 DNS 保护结果。
     try {
@@ -1216,13 +1114,13 @@ async function stopCoreInternal(force = false, cancelStartup = true): Promise<vo
     }
   }
 
-  const stoppedChild = stopCoreProcessAndStreams(cancelStartup)
+  const stoppedLease = stopCoreProcessAndStreams(cancelStartup)
 
   try {
-    await ensureCoreProcessExited(stoppedChild)
+    await stoppedLease?.stop({ timeoutMs: coreShutdownTimeout })
   } catch (error) {
     managerLogger.error(
-      `Core PID ${stoppedChild?.pid ?? 'unknown'} refused to exit within ${coreShutdownTimeout}ms`,
+      `Core PID ${stoppedLease?.pid ?? 'unknown'} refused to exit within ${coreShutdownTimeout}ms`,
       error
     )
   }
@@ -1230,27 +1128,16 @@ async function stopCoreInternal(force = false, cancelStartup = true): Promise<vo
   await cleanupStoppedCoreResources()
 }
 
-function stopCoreProcessAndStreams(
-  cancelStartup = true,
-  keepWatchdog = false
-): ChildProcess | null {
+function stopCoreProcessAndStreams(cancelStartup = true): CoreProcessLease | null {
+  const stoppedLease = activeLease
+  activeLease = null
+  activeLeaseUnsubscribe?.()
+  activeLeaseUnsubscribe = null
+
   if (cancelStartup) {
     cancelActiveStartup?.(new Error('Core startup was cancelled by a stop request'))
     cancelActiveStartup = null
   }
-  const stoppedChild = child
-  if (child) {
-    child.removeAllListeners()
-    try {
-      child.kill('SIGINT')
-    } catch (error) {
-      managerLogger.warn(`Failed to send SIGINT to core PID ${child.pid ?? 'unknown'}`, error)
-    }
-    child = null
-  }
-  activeControllerEndpoint = null
-
-  if (!keepWatchdog) stopCoreProcessWatchdog()
 
   activeOutputSession?.close()
   activeOutputSession = null
@@ -1266,7 +1153,7 @@ function stopCoreProcessAndStreams(
   stopMihomoMemory()
   stopProxyProviderWatcher()
 
-  return stoppedChild
+  return stoppedLease
 }
 
 async function cleanupStoppedCoreResources(): Promise<void> {
@@ -1294,35 +1181,15 @@ export async function stopCore(force = false): Promise<void> {
 export async function stopCoreForExit(): Promise<void> {
   coreOperationPhase = 'shutting-down'
   cancelAutomaticRestart()
-  const stoppedChild = stopCoreProcessAndStreams(true, true)
+  const stoppedLease = stopCoreProcessAndStreams(true)
   await Promise.allSettled([
     recoverDNS({ force: true, timeout: 750 }),
     cleanupStoppedCoreResources(),
-    // 确认退出后才撤 watchdog；确认失败时留着它，让它在主进程退出时补 kill -9。
-    ensureCoreProcessExited(stoppedChild).then(() => stopCoreProcessWatchdog(stoppedChild?.pid))
+    stoppedLease?.stop({ keepWatchdog: true, timeoutMs: coreShutdownTimeout })
   ])
 }
 
 setStopCoreBeforeAdminRestart(stopCore)
-
-async function ensureCoreProcessExited(proc: ChildProcess | null): Promise<void> {
-  if (!proc) return
-
-  const waitForExit = async (): Promise<boolean> => {
-    const deadline = Date.now() + coreShutdownTimeout
-    while (proc.exitCode === null && proc.signalCode === null && Date.now() < deadline) {
-      await delay(50)
-    }
-    return proc.exitCode !== null || proc.signalCode !== null
-  }
-
-  if (await waitForExit()) return
-  managerLogger.warn(`Core PID ${proc.pid ?? 'unknown'} did not exit after SIGINT; sending SIGKILL`)
-  proc.kill('SIGKILL')
-  if (!(await waitForExit())) {
-    throw new Error(`Core PID ${proc.pid ?? 'unknown'} is still running after SIGKILL`)
-  }
-}
 
 async function restartCoreOnce(forceStop: boolean): Promise<void> {
   const startAttempt = await runCoreOperation(async () => {
@@ -1455,10 +1322,7 @@ export function cancelSystemResumeReload(): void {
 export async function keepCoreAlive(): Promise<boolean> {
   try {
     await startCore(true)
-    if (child?.pid) {
-      await writeFile(path.join(dataDir(), 'core.pid'), child.pid.toString())
-    }
-    return Boolean(child?.pid)
+    return (await activeLease?.detach()) ?? false
   } catch (e) {
     safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
     return false
