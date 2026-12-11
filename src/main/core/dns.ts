@@ -47,39 +47,69 @@ async function getCurrentDNS(): Promise<string> {
   return dns.trim().replace(/\n/g, ' ')
 }
 
-async function getOriginDNS(): Promise<void> {
-  await patchAppConfig({ originDNS: await getCurrentDNS() })
+async function getOriginDNS(signal?: AbortSignal): Promise<void> {
+  const currentDNS = await getCurrentDNS()
+  if (signal?.aborted) return
+  await patchAppConfig({ originDNS: currentDNS })
 }
 
-async function setDNS(dns: string, timeout?: number): Promise<void> {
+async function setDNS(dns: string, timeout?: number, signal?: AbortSignal): Promise<void> {
   const service = await getDefaultService()
+  signal?.throwIfAborted()
   try {
     await axios.post(
       'http://localhost/dns',
       { service, dns },
       {
         socketPath: helperSocketPath,
-        ...(timeout === undefined ? {} : { timeout })
+        ...(timeout === undefined ? {} : { timeout }),
+        ...(signal ? { signal } : {})
       }
     )
   } catch (error) {
     // 退出清理使用有界 helper 请求；此时不能再弹授权框或启动无界的 osascript fallback。
-    if (timeout !== undefined) throw error
+    // 被取消的请求也不再走 fallback。
+    if (timeout !== undefined || signal?.aborted) throw error
     // fallback to osascript if helper not available
     const shell = `networksetup -setdnsservers "${service}" ${dns}`
     const command = `do shell script "${shell}" with administrator privileges`
-    await execPromise(`osascript -e '${command}'`)
+    // 取消时结束还在等授权的 osascript 进程，这条命令就不会再执行
+    await execPromise(`osascript -e '${command}'`, { signal })
   }
 }
 
-export async function setPublicDNS(): Promise<void> {
-  if (process.platform !== 'darwin') return
+// 设置/恢复系统 DNS 的入口不止一个（核心启停、退出、TUN 开关），必须排队执行：
+// 恢复先完成、晚到的设置后落地时，originDNS 已被清空，系统 DNS 会一直停在公共 DNS
+let dnsOperations: Promise<unknown> = Promise.resolve()
+// 退出恢复用它作废此前发起的设置公共 DNS 操作，见 recoverDNS
+let publicDNSAbort = new AbortController()
+
+function enqueueDNSOperation(operation: () => Promise<void>): Promise<void> {
+  const result = dnsOperations.then(operation, operation)
+  dnsOperations = result.catch(() => {})
+  return result
+}
+
+export function setPublicDNS(): Promise<void> {
+  if (process.platform !== 'darwin') return Promise.resolve()
+  const { signal } = publicDNSAbort
+  return enqueueDNSOperation(() => applyPublicDNS(signal))
+}
+
+async function applyPublicDNS(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return
   if (net.isOnline()) {
     const currentDNS = await getCurrentDNS()
     if (currentDNS !== publicDNS) {
       const { originDNS } = await getAppConfig()
-      if (!originDNS) await getOriginDNS()
-      await setDNS(publicDNS)
+      if (signal.aborted) return
+      if (!originDNS) await getOriginDNS(signal)
+      try {
+        await setDNS(publicDNS, undefined, signal)
+      } catch (error) {
+        // 被退出恢复取消，不算失败
+        if (!signal.aborted) throw error
+      }
     }
   } else {
     if (setPublicDNSTimer) clearTimeout(setPublicDNSTimer)
@@ -93,6 +123,24 @@ export async function recoverDNS(options: DNSOperationOptions = {}): Promise<voi
     clearTimeout(setPublicDNSTimer)
     setPublicDNSTimer = null
   }
+  if (options.timeout === undefined) return enqueueDNSOperation(() => restoreOriginDNS(options))
+  // 退出清理有时间预算，不能一直等排在前面的操作，所以先作废此前发起的设置公共 DNS 操作：
+  // 还没写入的不再写，正在发的请求被取消（包括结束等授权的 osascript）。否则恢复先完成、
+  // 旧请求随后写入，系统 DNS 又会变回公共 DNS，而 originDNS 已被清空，再也恢复不回来。
+  publicDNSAbort.abort()
+  publicDNSAbort = new AbortController()
+  // 取消后排在前面的操作很快就会结束；最多等 timeout 毫秒，再照常恢复
+  let waitTimer: NodeJS.Timeout | undefined
+  const settled = Promise.race([
+    dnsOperations,
+    new Promise((resolve) => (waitTimer = setTimeout(resolve, options.timeout)))
+  ]).finally(() => clearTimeout(waitTimer))
+  const result = settled.then(() => restoreOriginDNS(options))
+  dnsOperations = result.catch(() => {})
+  return result
+}
+
+async function restoreOriginDNS(options: DNSOperationOptions): Promise<void> {
   if (net.isOnline() || options.force) {
     const { originDNS } = await getAppConfig()
     if (originDNS) {

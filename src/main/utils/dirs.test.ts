@@ -8,6 +8,7 @@ let appDataDir = ''
 let exeDir = ''
 let packaged = false
 let appName = 'mihomo-party'
+let devMode = true
 let paths: Record<string, string> = {}
 const setPath = vi.fn((name: string, value: string) => {
   paths[name] = value
@@ -22,13 +23,20 @@ vi.mock('electron', () => ({
       return packaged
     },
     getPath: (name: string) => paths[name],
+    getAppPath: () => path.join(tmpRoot, 'app'),
     setPath,
     setName,
     getName: () => appName
   }
 }))
 
-vi.mock('@electron-toolkit/utils', () => ({ is: { dev: true } }))
+vi.mock('@electron-toolkit/utils', () => ({
+  is: {
+    get dev() {
+      return devMode
+    }
+  }
+}))
 
 function writeFixture(filePath: string, content: string): void {
   mkdirSync(path.dirname(filePath), { recursive: true })
@@ -40,6 +48,7 @@ beforeEach(() => {
   appDataDir = path.join(tmpRoot, 'app-data')
   exeDir = path.join(tmpRoot, 'runtime', 'Electron.app', 'Contents', 'MacOS')
   packaged = false
+  devMode = true
   appName = 'mihomo-party'
   paths = {
     appData: appDataDir,
@@ -148,5 +157,35 @@ describe('configureAppPaths', () => {
     expect(readFileSync(path.join(cacheDir, 'Network', 'Cookies'), 'utf8')).toBe('current-cookies')
     expect(readFileSync(path.join(dataRoot, 'IndexedDB', 'legacy.txt'), 'utf8')).toBe('legacy-idb')
     expect(readFileSync(path.join(dataRoot, 'Network', 'Cookies'), 'utf8')).toBe('legacy-cookies')
+  })
+})
+
+describe('mihomoCorePath for the specific-version core (#1269)', () => {
+  const fileName = `mihomo-specific${process.platform === 'win32' ? '.exe' : ''}`
+
+  beforeEach(() => {
+    // a packaged, unpacked app: the bundled sidecar is <appPath>/resources/sidecar
+    devMode = false
+  })
+
+  it('keeps the downloaded core in the user data directory, not in the app bundle', async () => {
+    const { mihomoCorePath, mihomoCoreDir, specificCoreDir } = await import('./dirs')
+
+    expect(mihomoCoreDir()).toBe(path.join(tmpRoot, 'app', 'resources', 'sidecar'))
+    expect(specificCoreDir()).toBe(path.join(appDataDir, 'mihomo-party', 'cores'))
+    expect(mihomoCorePath('mihomo-specific')).toBe(path.join(specificCoreDir(), fileName))
+    expect(path.dirname(mihomoCorePath('mihomo'))).toBe(mihomoCoreDir())
+    expect(path.dirname(mihomoCorePath('mihomo-smart'))).toBe(mihomoCoreDir())
+  })
+
+  it('keeps using a core an older version installed into the bundle until it is reinstalled', async () => {
+    const { mihomoCorePath, mihomoCoreDir, specificCoreDir } = await import('./dirs')
+    const legacyPath = path.join(mihomoCoreDir(), fileName)
+    writeFixture(legacyPath, 'legacy')
+
+    expect(mihomoCorePath('mihomo-specific')).toBe(legacyPath)
+
+    writeFixture(path.join(specificCoreDir(), fileName), 'new')
+    expect(mihomoCorePath('mihomo-specific')).toBe(path.join(specificCoreDir(), fileName))
   })
 })
