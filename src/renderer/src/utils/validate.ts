@@ -26,7 +26,6 @@ const DOMAIN_WILDCARD_PATTERN = /^[a-zA-Z0-9.*?-]+$/
 const WINDOWS_PATH_PATTERN = /^[a-zA-Z]:[\\/].+/
 const UNIX_PATH_PATTERN = /^\/.+/
 const ANDROID_PACKAGE_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/i
-const PROCESS_NAME_PATTERN = /^[a-zA-Z0-9._-]+$/
 
 const isValidRegex: BooleanValidator = (value) => {
   try {
@@ -155,7 +154,8 @@ export const processPathWildcardValidator: BooleanValidator = (value) =>
 
 export const processPathRegexValidator = isValidRegex
 
-export const processNameValidator: BooleanValidator = (value) => PROCESS_NAME_PATTERN.test(value)
+export const processNameValidator: BooleanValidator = (value) =>
+  value.trim().length > 0 && !/[\\/,*?]/.test(value) && !/\p{Cc}/u.test(value)
 
 export const processNameWildcardValidator: BooleanValidator = (value) =>
   value.length > 0 && processNameValidator(replaceWildcards(value))
