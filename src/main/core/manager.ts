@@ -846,10 +846,13 @@ function setupCoreListeners(
         }, coreHookTimeout)
       : undefined
 
+  const isCurrentAttemptActive = (): boolean =>
+    child === proc && coreOperationPhase !== 'shutting-down'
+
   const coreLogStream = createCoreLogWritableStream(coreLogPath)
   coreLogStream.on?.('error', () => {})
 
-  const outputSession = createCoreOutputSession({
+  const rawOutputSession = createCoreOutputSession({
     maxLineLength: DEFAULT_CORE_LOG_LINE_LIMIT,
     writeRaw: (chunk) => {
       coreLogStream.write(chunk)
@@ -858,6 +861,13 @@ function setupCoreListeners(
       handleCoreOutputLine(line)
     }
   })
+  const outputSession: CoreOutputSession = {
+    ...rawOutputSession,
+    close: () => {
+      rawOutputSession.close()
+      resolveCompletionPromise()
+    }
+  }
 
   activeOutputSession?.close()
   activeOutputSession = outputSession
@@ -893,13 +903,16 @@ function setupCoreListeners(
 
   const startMihomoApiStreams = async (): Promise<void> => {
     await waitForCoreReady()
+    if (!isCurrentAttemptActive()) return
     await getAxios(true)
+    if (!isCurrentAttemptActive()) return
     await Promise.all([
       startMihomoTraffic(),
       startMihomoConnections(),
       startMihomoLogs(),
       startMihomoMemory()
     ])
+    if (!isCurrentAttemptActive()) return
     void startProxyProviderWatcher()
   }
 
@@ -909,9 +922,7 @@ function setupCoreListeners(
   })
 
   activeTunErrorHandler?.dispose()
-  const tunErrorHandler = createTunErrorHandler(
-    () => child === proc && coreOperationPhase !== 'shutting-down'
-  )
+  const tunErrorHandler = createTunErrorHandler(isCurrentAttemptActive)
   activeTunErrorHandler = tunErrorHandler
 
   proc.on('close', async (code, signal) => {
@@ -954,7 +965,14 @@ function setupCoreListeners(
   })
 
   const maybeRunLogStartupCompletion = (): void => {
-    if (!sawApiReady || !sawInitialProviderReady || startupCompletionStarted) return
+    if (
+      !sawApiReady ||
+      !sawInitialProviderReady ||
+      startupCompletionStarted ||
+      !isCurrentAttemptActive()
+    ) {
+      return
+    }
     startupCompletionStarted = true
 
     void (async () => {
@@ -962,10 +980,13 @@ function setupCoreListeners(
         if (apiStreamsPromise) {
           await apiStreamsPromise.catch(() => {})
         }
+        if (!isCurrentAttemptActive()) return
         if (startupLogLevelOverridden) {
           await waitForMihomoLogsConnected(coreStartupLogsConnectTimeoutMs).catch(() => false)
+          if (!isCurrentAttemptActive()) return
         }
         const targetLevel = await resolveCurrentConfiguredLogLevel(logLevel)
+        if (!isCurrentAttemptActive()) return
         const shouldRestoreLogLevel = startupLogLevelOverridden || targetLevel !== logLevel
         await completeCoreStartup(targetLevel, { restoreLogLevel: shouldRestoreLogLevel })
       } catch (error) {
@@ -1065,9 +1086,21 @@ function setupCoreListeners(
 
     hookWaiter.promise
       .then(async () => {
+        if (!isCurrentAttemptActive()) {
+          rejectStartup(new Error('Core startup was cancelled before post-up completion'))
+          return
+        }
         managerLogger.info('Core post-up hook triggered')
         await startMihomoApiStreams()
+        if (!isCurrentAttemptActive()) {
+          rejectStartup(new Error('Core startup was cancelled during post-up stream setup'))
+          return
+        }
         const targetLevel = await resolveCurrentConfiguredLogLevel(logLevel)
+        if (!isCurrentAttemptActive()) {
+          rejectStartup(new Error('Core startup was cancelled before post-up completion'))
+          return
+        }
         resolveStartup([
           completeCoreStartup(targetLevel, { restoreLogLevel: targetLevel !== logLevel })
         ])

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseTailscaleLog } from './tailscale-auth'
 
 const h = vi.hoisted(() => ({
   events: [] as string[],
@@ -111,7 +112,6 @@ vi.mock('./providerWatcher', () => ({
   startProxyProviderWatcher: vi.fn(),
   stopProxyProviderWatcher: vi.fn()
 }))
-import { parseTailscaleLog } from './tailscale-auth'
 vi.mock('./tailscale-auth', async () => {
   const actual = await vi.importActual<typeof import('./tailscale-auth')>('./tailscale-auth')
   return { parseTailscaleLog: vi.fn(actual.parseTailscaleLog) }
@@ -589,5 +589,49 @@ describe('startup log state machine and Tailscale/TUN observer integration', () 
     expect(h.dismissNotification).toHaveBeenCalledWith(
       'tailscale-auth:https://login.tailscale.com/a/second456'
     )
+  })
+
+  it('aborts startup log-level restoration and settles completion promise when stopCore runs during startup completion', async () => {
+    let resolveLogsConnected!: (connected: boolean) => void
+    h.waitForMihomoLogsConnected.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        resolveLogsConnected = resolve
+      })
+    )
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'silent', tun: { enable: false } })
+    h.generateProfile.mockResolvedValue({
+      profileId: 'A',
+      dnsGuard: undefined,
+      effectiveLogLevel: 'silent',
+      startupLogLevelOverridden: true
+    })
+
+    const { startCore, stopCore } = await import('./manager')
+    const readyPromise = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+    emitApiReady(coreProcs[0])
+    const startPromises = await readyPromise
+    coreProcs[0].stdout.emit('data', Buffer.from('Start initial compatible provider default\n'))
+    await vi.waitFor(() => expect(h.waitForMihomoLogsConnected).toHaveBeenCalledTimes(1))
+
+    await stopCore()
+    resolveLogsConnected(false)
+    await expect(startPromises[0]).resolves.toBeUndefined()
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(h.uploadRuntimeConfigIfChanged).not.toHaveBeenCalled()
+  })
+
+  it('settles startup completion promise if stopCore runs between API readiness and initial provider readiness', async () => {
+    const { startCore, stopCore } = await import('./manager')
+    const readyPromise = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+    emitApiReady(coreProcs[0])
+    const startPromises = await readyPromise
+
+    await stopCore()
+    await expect(startPromises[0]).resolves.toBeUndefined()
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
   })
 })
