@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setProcessCoreLogAttached, subscribeCoreApiLogs } from './coreLog'
+import type { ControllerEndpoint } from './controller'
 
 class FakeWebSocket {
   static readonly CONNECTING = 0
@@ -8,6 +9,7 @@ class FakeWebSocket {
   static readonly CLOSED = 3
 
   readonly url: string
+  readonly options?: Record<string, unknown>
   readyState = FakeWebSocket.CONNECTING
   onopen: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
@@ -16,8 +18,9 @@ class FakeWebSocket {
   closedCount = 0
   terminatedCount = 0
 
-  constructor(url: string) {
+  constructor(url: string, options?: Record<string, unknown>) {
     this.url = url
+    this.options = options
     h.sockets.push(this)
   }
 
@@ -51,7 +54,11 @@ const h = vi.hoisted(() => ({
   rendererLogs: [] as IMihomoLogInfo[],
   fallbackWrites: [] as string[],
   fallbackStreamCreations: 0,
-  ipcPath: '/tmp/test-mihomo.sock',
+  axiosConfigs: [] as Record<string, unknown>[],
+  controllerEndpoint: {
+    type: 'unix',
+    socketPath: '/tmp/test-mihomo.sock'
+  } as ControllerEndpoint,
   getControledMihomoConfig: vi.fn(),
   clearTailscaleAuthNotifications: vi.fn(),
   generateProfile: vi.fn(),
@@ -60,10 +67,13 @@ const h = vi.hoisted(() => ({
 
 vi.mock('axios', () => ({
   default: {
-    create: () => ({
-      put: h.axiosPut,
-      interceptors: { response: { use: vi.fn() } }
-    })
+    create: (config: Record<string, unknown>) => {
+      h.axiosConfigs.push(config)
+      return {
+        put: h.axiosPut,
+        interceptors: { response: { use: vi.fn() } }
+      }
+    }
   }
 }))
 vi.mock('../resolve/gistApi', () => ({ scheduleRuntimeConfigUpload: vi.fn() }))
@@ -114,7 +124,7 @@ vi.mock('./dnsOverrideGuard', () => ({ syncControlDnsAfterApply: vi.fn() }))
 vi.mock('./providerWatcher', () => ({ startProxyProviderWatcher: vi.fn() }))
 vi.mock('./manager', () => ({
   clearTailscaleAuthNotifications: h.clearTailscaleAuthNotifications,
-  getMihomoIpcPath: () => h.ipcPath,
+  getMihomoControllerEndpoint: () => h.controllerEndpoint,
   hasCoreProcess: () => true,
   restartCore: vi.fn()
 }))
@@ -124,7 +134,8 @@ beforeEach(() => {
   h.rendererLogs.length = 0
   h.fallbackWrites.length = 0
   h.fallbackStreamCreations = 0
-  h.ipcPath = '/tmp/test-mihomo.sock'
+  h.axiosConfigs.length = 0
+  h.controllerEndpoint = { type: 'unix', socketPath: '/tmp/test-mihomo.sock' }
   h.getControledMihomoConfig.mockReset().mockResolvedValue({ 'log-level': 'info' })
   h.clearTailscaleAuthNotifications.mockReset()
   h.generateProfile.mockReset().mockResolvedValue({ profileId: 'A', dnsGuard: undefined })
@@ -250,5 +261,76 @@ describe('mihomoLogs observer subscription and renderer filtering', () => {
     await mihomoHotReloadConfig()
     expect(h.generateProfile).toHaveBeenLastCalledWith()
     expect(h.clearTailscaleAuthNotifications).toHaveBeenCalledTimes(1)
+  })
+
+  it('connects axios and WebSockets via unix, pipe, and tcp ControllerEndpoint and invalidates cache on endpoint/secret change', async () => {
+    const { getAxios, startMihomoLogs } = await import('./mihomoApi')
+
+    // 1. Unix socket endpoint
+    h.controllerEndpoint = { type: 'unix', socketPath: '/run/clash-party/core-1000/mihomo-1.sock' }
+    await getAxios()
+    expect(h.axiosConfigs.at(-1)).toEqual(
+      expect.objectContaining({
+        baseURL: 'http://localhost',
+        socketPath: '/run/clash-party/core-1000/mihomo-1.sock'
+      })
+    )
+    await startMihomoLogs()
+    expect(h.sockets).toHaveLength(1)
+    expect(h.sockets[0].url).toBe('ws://localhost/logs?level=info')
+    expect(h.sockets[0].options).toHaveProperty('createConnection')
+    h.sockets[0].open()
+
+    // 2. Pipe endpoint
+    h.controllerEndpoint = {
+      type: 'pipe',
+      pipePath: '\\\\.\\pipe\\MihomoParty\\mihomo-user-99'
+    }
+    await getAxios()
+    expect(h.axiosConfigs.at(-1)).toEqual(
+      expect.objectContaining({
+        baseURL: 'http://localhost',
+        socketPath: '\\\\.\\pipe\\MihomoParty\\mihomo-user-99'
+      })
+    )
+    await startMihomoLogs()
+    expect(h.sockets).toHaveLength(2)
+    expect(h.sockets[0].closedCount).toBe(1)
+
+    // 3. TCP endpoint with Bearer secret + secret rotation cache invalidation
+    h.controllerEndpoint = {
+      type: 'tcp',
+      host: '127.0.0.1',
+      port: 19090,
+      secret: 'secret-1'
+    }
+    const tcpIns1 = await getAxios()
+    expect(h.axiosConfigs.at(-1)).toEqual(
+      expect.objectContaining({
+        baseURL: 'http://127.0.0.1:19090',
+        headers: { Authorization: 'Bearer secret-1' }
+      })
+    )
+    await startMihomoLogs()
+    expect(h.sockets).toHaveLength(3)
+    expect(h.sockets[2].url).toBe('ws://127.0.0.1:19090/logs?level=info')
+    expect(h.sockets[2].options).toEqual({
+      headers: { Authorization: 'Bearer secret-1' }
+    })
+
+    h.controllerEndpoint = {
+      type: 'tcp',
+      host: '127.0.0.1',
+      port: 19090,
+      secret: 'secret-2'
+    }
+    const tcpIns2 = await getAxios()
+    expect(tcpIns2).not.toBe(tcpIns1)
+    expect(h.axiosConfigs.at(-1)).toEqual(
+      expect.objectContaining({
+        baseURL: 'http://127.0.0.1:19090',
+        headers: { Authorization: 'Bearer secret-2' }
+      })
+    )
   })
 })

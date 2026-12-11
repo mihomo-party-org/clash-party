@@ -58,6 +58,7 @@ import {
   subscribeCoreApiLogs,
   type CoreOutputSession
 } from './coreLog'
+import { controllerCliArgs, formatControllerEndpoint, type ControllerEndpoint } from './controller'
 import { generateProfile } from './factory'
 import { syncControlDnsAfterApply, type DnsOverrideGuardResult } from './dnsOverrideGuard'
 import { syncSmartModelToTestDir } from './smartModel'
@@ -98,7 +99,6 @@ export {
 export { getDefaultDevice } from './dns'
 
 const execFilePromise = promisify(execFile)
-const ctlParam = process.platform === 'win32' ? '-ext-ctl-pipe' : '-ext-ctl-unix'
 const coreHookTimeout = 30000
 const automaticRestartDelay = 750
 // macOS 释放 utun 通常需要 1-2 秒；等待 3 秒后再升级为 SIGKILL，
@@ -128,6 +128,7 @@ interface TunErrorHandler {
 let child: ChildProcess | null = null
 let coreProcessWatchdog: CoreProcessWatchdog | null = null
 let activeOutputSession: CoreOutputSession | null = null
+let activeControllerEndpoint: ControllerEndpoint | null = null
 let isRestarting = false
 let coreOperationPhase: 'initializing' | 'ready' | 'blocked' | 'shutting-down' = 'ready'
 let coreOperationTail: Promise<void> = Promise.resolve()
@@ -509,21 +510,36 @@ export function cleanupCoreWatcher(): void {
   }
 }
 
-// 动态生成 IPC 路径
-export const getMihomoIpcPath = (): string => {
+export function buildDirectControllerEndpoint(): ControllerEndpoint {
   if (process.platform === 'win32') {
     const isAdmin = getSessionAdminStatus()
     const sessionId = process.env.SESSIONNAME || process.env.USERNAME || 'default'
     const processId = process.pid
-
-    return isAdmin
+    const pipePath = isAdmin
       ? `\\\\.\\pipe\\MihomoParty\\mihomo-admin-${sessionId}-${processId}`
       : `\\\\.\\pipe\\MihomoParty\\mihomo-user-${sessionId}-${processId}`
+    return { type: 'pipe', pipePath }
   }
 
   const uid = process.getuid?.() || 'unknown'
   const processId = process.pid
-  return `/tmp/mihomo-party-${uid}-${processId}.sock`
+  return { type: 'unix', socketPath: `/tmp/mihomo-party-${uid}-${processId}.sock` }
+}
+
+export const getMihomoControllerEndpoint = (): ControllerEndpoint => {
+  return activeControllerEndpoint ?? buildDirectControllerEndpoint()
+}
+
+export const setActiveControllerEndpoint = (endpoint: ControllerEndpoint | null): void => {
+  activeControllerEndpoint = endpoint
+}
+
+// 动态生成 IPC 路径（兼容旧调用方）
+export const getMihomoIpcPath = (): string => {
+  const endpoint = getMihomoControllerEndpoint()
+  if (endpoint.type === 'unix') return endpoint.socketPath
+  if (endpoint.type === 'pipe') return endpoint.pipePath
+  return `${endpoint.host}:${endpoint.port}`
 }
 
 // 核心配置接口
@@ -531,7 +547,7 @@ interface CoreConfig {
   corePath: string
   workDir: string
   safePath?: string
-  ipcPath: string
+  controllerEndpoint: ControllerEndpoint
   logLevel: LogLevel
   startupLogLevelOverridden: boolean
   tunEnabled: boolean
@@ -614,12 +630,12 @@ async function prepareCore(detached: boolean, skipStop = false): Promise<CoreCon
     ensureNotShuttingDown()
   }
 
-  // 获取动态 IPC 路径
-  const ipcPath = getMihomoIpcPath()
-  managerLogger.info(`Using IPC path: ${ipcPath}`)
+  const controllerEndpoint = buildDirectControllerEndpoint()
+  activeControllerEndpoint = controllerEndpoint
+  managerLogger.info(`Using controller endpoint: ${formatControllerEndpoint(controllerEndpoint)}`)
 
-  if (process.platform === 'win32') {
-    await validateWindowsPipeAccess(ipcPath)
+  if (controllerEndpoint.type === 'pipe') {
+    await validateWindowsPipeAccess(controllerEndpoint.pipePath)
   }
 
   const startupHook =
@@ -629,7 +645,7 @@ async function prepareCore(detached: boolean, skipStop = false): Promise<CoreCon
     corePath: mihomoCorePath(core),
     workDir: diffWorkDir ? mihomoProfileWorkDir(current) : mihomoWorkDir(),
     safePath: diffWorkDir ? mihomoWorkDir() : undefined,
-    ipcPath,
+    controllerEndpoint,
     logLevel: effectiveLogLevel,
     startupLogLevelOverridden,
     tunEnabled: tun?.enable ?? false,
@@ -649,7 +665,7 @@ function spawnCoreProcess(config: CoreConfig): ChildProcess {
     corePath,
     workDir,
     safePath,
-    ipcPath,
+    controllerEndpoint,
     cpuPriority,
     ageSecretKey,
     detached,
@@ -657,7 +673,7 @@ function spawnCoreProcess(config: CoreConfig): ChildProcess {
     startupHook
   } = config
 
-  const args = ['-d', workDir, ctlParam, ipcPath]
+  const args = ['-d', workDir, ...controllerCliArgs(controllerEndpoint)]
   if (startupHook) {
     args.push('-post-up', startupHook.postUpCommand, '-post-down', startupHook.postDownCommand)
     managerLogger.info(`Core startup mode: post-up, post-up command: ${startupHook.postUpCommand}`)
@@ -862,7 +878,11 @@ function setupCoreListeners(
     }
   })
   const outputSession: CoreOutputSession = {
-    ...rawOutputSession,
+    pushChunk: rawOutputSession.pushChunk,
+    pushLine: rawOutputSession.pushLine,
+    get closed() {
+      return rawOutputSession.closed
+    },
     close: () => {
       rawOutputSession.close()
       resolveCompletionPromise()
@@ -895,6 +915,7 @@ function setupCoreListeners(
     detachOutputSession()
     if (child === proc) {
       child = null
+      activeControllerEndpoint = null
       proc.kill('SIGTERM')
       stopCoreProcessWatchdog(proc.pid)
     }
@@ -936,6 +957,7 @@ function setupCoreListeners(
 
     if (child === proc) {
       child = null
+      activeControllerEndpoint = null
     }
 
     if (coreOperationPhase === 'shutting-down') {
@@ -1226,6 +1248,7 @@ function stopCoreProcessAndStreams(
     }
     child = null
   }
+  activeControllerEndpoint = null
 
   if (!keepWatchdog) stopCoreProcessWatchdog()
 

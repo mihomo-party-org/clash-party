@@ -18,11 +18,12 @@ import {
   resolveCoreLogSubscriptionLevel,
   shouldForwardCoreLog
 } from './coreLog'
+import { controllerEndpointKey, formatControllerEndpoint } from './controller'
 import { generateProfile, getRuntimeConfig } from './factory'
 import { syncControlDnsAfterApply } from './dnsOverrideGuard'
 import {
   clearTailscaleAuthNotifications,
-  getMihomoIpcPath,
+  getMihomoControllerEndpoint,
   hasCoreProcess,
   restartCore
 } from './manager'
@@ -31,7 +32,7 @@ import { startProxyProviderWatcher } from './providerWatcher'
 const mihomoApiLogger = createLogger('MihomoApi')
 
 let axiosIns: AxiosInstance | null = null
-let currentIpcPath: string = ''
+let currentEndpointKey: string = ''
 
 const MAX_RETRY = 10
 const RECONNECT_INTERVAL_MS = 1000
@@ -162,13 +163,29 @@ function closeErroredStreamSocket(
   }
 }
 
-function createMihomoWebSocket(endpoint: string): {
+function createMihomoWebSocket(endpointPath: string): {
   ws: WebSocket
-  ipcPath: string
+  endpointKey: string
+  endpointLabel: string
   wsUrl: string
 } {
-  const ipcPath = getMihomoIpcPath()
-  const wsUrl = `ws://localhost${endpoint}`
+  const controller = getMihomoControllerEndpoint()
+  const endpointKey = controllerEndpointKey(controller)
+  const endpointLabel = formatControllerEndpoint(controller)
+
+  if (controller.type === 'tcp') {
+    const wsUrl = `ws://${controller.host}:${controller.port}${endpointPath}`
+    const headers = controller.secret ? { Authorization: `Bearer ${controller.secret}` } : undefined
+    return {
+      ws: new WebSocket(wsUrl, headers ? { headers } : undefined),
+      endpointKey,
+      endpointLabel,
+      wsUrl
+    }
+  }
+
+  const ipcPath = controller.type === 'unix' ? controller.socketPath : controller.pipePath
+  const wsUrl = `ws://localhost${endpointPath}`
 
   // Keep the named pipe path out of ws+unix URLs. URL parsing percent-encodes
   // non-ASCII Windows usernames, which changes the pipe name before ws connects.
@@ -176,36 +193,46 @@ function createMihomoWebSocket(endpoint: string): {
 
   return {
     ws: new WebSocket(wsUrl, { createConnection: createIpcConnection }),
-    ipcPath,
+    endpointKey,
+    endpointLabel,
     wsUrl
   }
 }
 
 export const getAxios = async (force: boolean = false): Promise<AxiosInstance> => {
-  const dynamicIpcPath = getMihomoIpcPath()
+  const controller = getMihomoControllerEndpoint()
+  const endpointKey = controllerEndpointKey(controller)
+  const endpointLabel = formatControllerEndpoint(controller)
 
-  if (axiosIns && !force && currentIpcPath === dynamicIpcPath) {
+  if (axiosIns && !force && currentEndpointKey === endpointKey) {
     return axiosIns
   }
 
-  currentIpcPath = dynamicIpcPath
-  mihomoApiLogger.info(`Creating axios instance with path: ${dynamicIpcPath}`)
+  currentEndpointKey = endpointKey
+  mihomoApiLogger.info(`Creating axios instance with endpoint: ${endpointLabel}`)
 
-  axiosIns = axios.create({
-    baseURL: `http://localhost`,
-    socketPath: dynamicIpcPath,
-    timeout: 15000
-  })
+  axiosIns =
+    controller.type === 'tcp'
+      ? axios.create({
+          baseURL: `http://${controller.host}:${controller.port}`,
+          headers: controller.secret ? { Authorization: `Bearer ${controller.secret}` } : undefined,
+          timeout: 15000
+        })
+      : axios.create({
+          baseURL: 'http://localhost',
+          socketPath: controller.type === 'unix' ? controller.socketPath : controller.pipePath,
+          timeout: 15000
+        })
 
   axiosIns.interceptors.response.use(
     (response) => {
       return response.data
     },
     (error) => {
-      if (error.code === 'ENOENT') {
-        mihomoApiLogger.debug(`Pipe not ready: ${error.config?.socketPath}`)
+      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') {
+        mihomoApiLogger.debug(`Controller not ready: ${endpointLabel}`)
       } else {
-        mihomoApiLogger.error(`Axios error with path ${dynamicIpcPath}: ${error.message}`)
+        mihomoApiLogger.error(`Axios error with endpoint ${endpointLabel}: ${error.message}`)
       }
 
       if (error.response && error.response.data) {
@@ -525,9 +552,9 @@ const mihomoTraffic = async (): Promise<void> => {
   const generation = beginStreamConnection(trafficStream)
   if (generation === null) return
 
-  const { ws, ipcPath, wsUrl } = createMihomoWebSocket('/traffic')
+  const { ws, endpointLabel, wsUrl } = createMihomoWebSocket('/traffic')
 
-  mihomoApiLogger.info(`Creating traffic WebSocket with URL: ${wsUrl}, IPC path: ${ipcPath}`)
+  mihomoApiLogger.info(`Creating traffic WebSocket with URL: ${wsUrl}, endpoint: ${endpointLabel}`)
   trafficStream.ws = ws
 
   ws.onmessage = (e): void => {
@@ -679,7 +706,7 @@ export const startMihomoLogs = async (): Promise<void> => {
 
   const configuredLevel = normalizeCoreLogLevel(config?.['log-level'])
   const nextSubscriptionLevel = resolveCoreLogSubscriptionLevel(configuredLevel)
-  const endpointKey = getMihomoIpcPath()
+  const endpointKey = controllerEndpointKey(getMihomoControllerEndpoint())
   currentConfiguredLogLevel = configuredLevel
 
   if (
@@ -710,10 +737,10 @@ function openMihomoLogsSocket(
   const generation = existingGeneration ?? beginStreamConnection(logsStream)
   if (generation === null || !isCurrentStream(logsStream, generation)) return
 
-  const { ws, ipcPath } = createMihomoWebSocket(`/logs?level=${subscriptionLevel}`)
+  const { ws, endpointKey } = createMihomoWebSocket(`/logs?level=${subscriptionLevel}`)
   logsStream.ws = ws
   logsSubscriptionLevel = subscriptionLevel
-  logsEndpointKey = ipcPath
+  logsEndpointKey = endpointKey
 
   ws.onopen = (): void => {
     if (!isCurrentStream(logsStream, generation)) return
