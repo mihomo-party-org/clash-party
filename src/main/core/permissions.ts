@@ -607,8 +607,7 @@ export async function showTunPermissionDialog(): Promise<boolean> {
 
   const title = i18next.t('tun.permissions.title') || '需要管理员权限'
   const message =
-    i18next.t('tun.permissions.message') ||
-    '启用 TUN 模式需要管理员权限，是否现在重启应用获取权限？'
+    i18next.t('tun.permissions.message') || '启用虚拟网卡需要管理员权限，是否现在重启应用获取权限？'
   const confirmText = i18next.t('common.confirm') || '确认'
   const cancelText = i18next.t('common.cancel') || '取消'
 
