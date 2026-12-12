@@ -119,6 +119,8 @@ pacman:
   fpm:
     - --pacman-compression
     - zstd
+    - --after-upgrade
+    - build/linux/postinst
   depends:
     - alsa-lib
     - gtk3

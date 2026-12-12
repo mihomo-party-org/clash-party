@@ -24,12 +24,20 @@ options=('!lto')
 
 package() {
     bsdtar -xf data.tar.xz -C $srcdir
-    asar extract $srcdir/opt/clash-party/resources/app.asar ${pkgdir}/opt/mihomo-party
-    cp -r $srcdir/opt/clash-party/resources/sidecar ${pkgdir}/opt/mihomo-party/resources/
-    cp -r $srcdir/opt/clash-party/resources/files ${pkgdir}/opt/mihomo-party/resources/
-    chmod +sx ${pkgdir}/opt/clash-party/resources/sidecar/mihomo
-    chmod +sx ${pkgdir}/opt/clash-party/resources/sidecar/mihomo-alpha
-    chmod +sx ${pkgdir}/opt/clash-party/resources/sidecar/mihomo-smart
+    asar extract $srcdir/opt/clash-party/resources/app.asar ${pkgdir}/opt/clash-party
+    mkdir -p "${pkgdir}/opt/clash-party/resources"
+    cp -r $srcdir/opt/clash-party/resources/sidecar ${pkgdir}/opt/clash-party/resources/
+    cp -r $srcdir/opt/clash-party/resources/helper ${pkgdir}/opt/clash-party/resources/
+    cp -r $srcdir/opt/clash-party/resources/files ${pkgdir}/opt/clash-party/resources/
+    chmod -R go-w "${pkgdir}/opt/clash-party"
+    for bin in \
+        "${pkgdir}/opt/clash-party/resources/sidecar/mihomo" \
+        "${pkgdir}/opt/clash-party/resources/sidecar/mihomo-alpha" \
+        "${pkgdir}/opt/clash-party/resources/sidecar/mihomo-smart" \
+        "${pkgdir}/opt/clash-party/resources/helper/clash-party-helper"; do
+        chmod a-s "$bin"
+        chmod 0755 "$bin"
+    done
     install -Dm755 "${srcdir}/${_pkgname}.sh" "${pkgdir}/usr/bin/${_pkgname}"
     install -Dm644 "${_pkgname}.desktop" "${pkgdir}/usr/share/applications/${_pkgname}.desktop"
     install -Dm644 "${pkgdir}/opt/clash-party/resources/icon.png" "${pkgdir}/usr/share/icons/hicolor/512x512/apps/${_pkgname}.png"

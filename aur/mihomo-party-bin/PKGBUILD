@@ -20,10 +20,16 @@ sha256sums_aarch64=('8cd7398b8fc1cd70d41e386af9995cbddc1043d9018391c29f056f14357
 
 package() {
     bsdtar -xf data.tar.xz -C "${pkgdir}/"
-    chmod +x ${pkgdir}/opt/clash-party/mihomo-party
-    chmod +sx ${pkgdir}/opt/clash-party/resources/sidecar/mihomo
-    chmod +sx ${pkgdir}/opt/clash-party/resources/sidecar/mihomo-alpha
-    chmod +sx ${pkgdir}/opt/clash-party/resources/sidecar/mihomo-smart
+    chmod -R go-w "${pkgdir}/opt/clash-party"
+    for bin in \
+        "${pkgdir}/opt/clash-party/mihomo-party" \
+        "${pkgdir}/opt/clash-party/resources/sidecar/mihomo" \
+        "${pkgdir}/opt/clash-party/resources/sidecar/mihomo-alpha" \
+        "${pkgdir}/opt/clash-party/resources/sidecar/mihomo-smart" \
+        "${pkgdir}/opt/clash-party/resources/helper/clash-party-helper"; do
+        chmod a-s "$bin"
+        chmod 0755 "$bin"
+    done
     install -Dm755 "${srcdir}/${_pkgname}.sh" "${pkgdir}/usr/bin/${_pkgname}"
     sed -i '3s!/opt/clash-party/mihomo-party!mihomo-party!' "${pkgdir}/usr/share/applications/${_pkgname}.desktop"
 
