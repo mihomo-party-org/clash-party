@@ -22,6 +22,7 @@ import { createTray } from './resolve/tray'
 import { init, initBasic, safeShowErrorBox, startSubStoreServices } from './utils/init'
 import { initShortcut } from './resolve/shortcut'
 import { initProfileUpdater } from './core/profileUpdater'
+import { configureRemoteCore, isRemoteCoreEnabled } from './core/remoteCore'
 import { startMonitor } from './resolve/trafficMonitor'
 import { showFloatingWindow } from './resolve/floatingWindow'
 import { logger, createLogger } from './utils/logger'
@@ -288,6 +289,7 @@ app
     electronApp.setAppUserModelId('party.mihomo.app')
 
     const { appConfig, adminPromise } = await initPromise
+    configureRemoteCore(appConfig.remoteCore)
     beginCoreInitialization()
 
     // 安全检查尽早并行执行，但只用一个布尔 gate 控制核心启动。
@@ -295,6 +297,7 @@ app
       const isAdmin = await adminPromise
       await initAdminStatus()
       if (!(await ensureSupportedWindowsPowerShell())) return false
+      if (isRemoteCoreEnabled()) return true
       return ensureNoHighPrivilegeCore(isAdmin)
     })().catch((error) => {
       mainLogger.error('Startup safety checks failed', error)
@@ -346,10 +349,11 @@ app
       }
 
       try {
-        initCoreWatcher()
+        if (!isRemoteCoreEnabled()) initCoreWatcher()
         const startPromises = await startCoreForStartup()
         if (startPromises.length > 0) {
           startPromises[0].then(async () => {
+            if (isRemoteCoreEnabled()) return
             await Promise.allSettled([
               initProfileUpdater().catch((e) =>
                 mainLogger.warn('Failed to init profile updater', e)
@@ -400,7 +404,7 @@ app
 
     void startupSafetyPromise
       .then(async (canContinue) => {
-        if (canContinue) await startSubStoreServices()
+        if (canContinue && !isRemoteCoreEnabled()) await startSubStoreServices()
       })
       .catch((e) => mainLogger.warn('Failed to start sub-store services', e))
 

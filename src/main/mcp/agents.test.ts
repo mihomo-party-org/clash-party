@@ -334,9 +334,22 @@ describe('Agent import boundaries', () => {
     'refuses unsafe config files: %s',
     async (kind) => {
       const file = join(home, '.claude.json')
-      const original = join(home, 'original')
+      const targetDir = join(home, 'target')
+      await mkdir(targetDir)
+      const original = join(targetDir, 'original')
       await writeFile(original, '{}')
-      if (kind === 'symlink') await symlink(original, file)
+      if (kind === 'symlink') {
+        try {
+          await symlink(original, file)
+        } catch (error) {
+          // Windows can deny file symlinks while allowing directory junctions.
+          if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') {
+            throw error
+          }
+          await symlink(targetDir, file, 'junction')
+        }
+        expect((await lstat(file)).isSymbolicLink()).toBe(true)
+      }
       if (kind === 'hardlink') await link(original, file)
       if (kind === 'directory') await mkdir(file)
       if (kind === 'oversized') {

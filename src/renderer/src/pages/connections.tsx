@@ -34,6 +34,7 @@ import { includesIgnoreCase } from '@renderer/utils/includes'
 import { useTranslation } from 'react-i18next'
 import { IoMdPause, IoMdPlay } from 'react-icons/io'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
+import { showError } from '@renderer/utils/error-display'
 
 let cachedConnections: IMihomoConnectionDetail[] = []
 const CONNECTIONS_FILTER_KEY = 'connections-filter'
@@ -63,7 +64,7 @@ const Connections: React.FC = () => {
   const connectionApps = useConnectionApps(
     activeConnections,
     closedConnections,
-    findProcessMode !== 'off' && (displayIcon || displayAppName)
+    !appConfig?.remoteCore?.enabled && findProcessMode !== 'off' && (displayIcon || displayAppName)
   )
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false)
   const [selected, setSelected] = useState<IMihomoConnectionDetail>()
@@ -170,7 +171,8 @@ const Connections: React.FC = () => {
 
   const closeConnection = useCallback(
     (id: string): void => {
-      tab === 'active' ? mihomoCloseConnection(id) : trashClosedConnection(id)
+      if (tab === 'active') void mihomoCloseConnection(id).catch((error) => showError(error))
+      else trashClosedConnection(id)
     },
     [tab]
   )
@@ -350,6 +352,7 @@ const Connections: React.FC = () => {
             <Button
               className="app-nodrag ml-1"
               title={t('connections.closeAll')}
+              isDisabled={tab === 'active' && !!appConfig?.remoteCore?.enabled}
               isIconOnly
               size="sm"
               variant="light"

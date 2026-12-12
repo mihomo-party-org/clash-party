@@ -8,6 +8,7 @@ import {
 } from '../config'
 import { triggerSysProxy } from '../sys/sysproxy'
 import { quitWithoutCore } from '../core/manager'
+import { isRemoteCoreEnabled } from '../core/remoteCore'
 import i18next from '../../shared/i18n'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
 import { copyEnv, updateTrayIcon } from './tray'
@@ -61,6 +62,7 @@ export async function registerShortcut(
     }
     case 'triggerTunShortcut': {
       return globalShortcut.register(newShortcut, async () => {
+        if (isRemoteCoreEnabled()) return
         const { tun } = await getControledMihomoConfig()
         const enable = tun?.enable ?? false
         try {

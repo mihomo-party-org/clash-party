@@ -11,6 +11,7 @@ import { sysProxyBypassValidator } from '@renderer/utils/validate'
 import React, { Key, useState } from 'react'
 import { MdDeleteForever } from 'react-icons/md'
 import { useTranslation } from 'react-i18next'
+import { parseRemoteControllerUrl } from '../../../shared/remoteCore'
 
 const defaultPacScript = `
 function FindProxyForURL(url, host) {
@@ -59,6 +60,7 @@ const Sysproxy: React.FC = () => {
 
   const { t } = useTranslation()
   const { appConfig, patchAppConfig } = useAppConfig()
+  const remote = appConfig?.remoteCore?.enabled ? appConfig.remoteCore : undefined
   const { sysProxy } = appConfig || ({ sysProxy: { enable: false } } as IAppConfig)
   const [changed, setChanged] = useState(false)
   const [values, originSetValues] = useState({
@@ -155,28 +157,40 @@ const Sysproxy: React.FC = () => {
         />
       )}
       <SettingCard className="sysproxy-settings">
-        <SettingItem title={t('sysproxy.host.title')} divider>
-          <Input
-            size="sm"
-            className="w-[50%]"
-            value={values.host}
-            placeholder={t('sysproxy.host.placeholder')}
-            onValueChange={(v) => {
-              setValues({ ...values, host: v })
-            }}
-          />
-        </SettingItem>
-        <SettingItem title={t('sysproxy.mode.title')} divider>
-          <Tabs
-            size="sm"
-            color="primary"
-            selectedKey={values.mode}
-            onSelectionChange={(key: Key) => setValues({ ...values, mode: key as SysProxyMode })}
-          >
-            <Tab key="manual" title={t('sysproxy.mode.manual')} />
-            <Tab key="auto" title={t('sysproxy.mode.pac')} />
-          </Tabs>
-        </SettingItem>
+        {remote ? (
+          <SettingItem title={t('remoteCore.systemProxy')} divider>
+            <span className="text-sm">
+              {parseRemoteControllerUrl(remote.url)?.hostname}:{remote.proxyPort}
+            </span>
+          </SettingItem>
+        ) : (
+          <>
+            <SettingItem title={t('sysproxy.host.title')} divider>
+              <Input
+                size="sm"
+                className="w-[50%]"
+                value={values.host}
+                placeholder={t('sysproxy.host.placeholder')}
+                onValueChange={(v) => {
+                  setValues({ ...values, host: v })
+                }}
+              />
+            </SettingItem>
+            <SettingItem title={t('sysproxy.mode.title')} divider>
+              <Tabs
+                size="sm"
+                color="primary"
+                selectedKey={values.mode}
+                onSelectionChange={(key: Key) =>
+                  setValues({ ...values, mode: key as SysProxyMode })
+                }
+              >
+                <Tab key="manual" title={t('sysproxy.mode.manual')} />
+                <Tab key="auto" title={t('sysproxy.mode.pac')} />
+              </Tabs>
+            </SettingItem>
+          </>
+        )}
         {platform === 'win32' && (
           <SettingItem title={t('sysproxy.uwp.title')} divider>
             <Button
@@ -190,14 +204,14 @@ const Sysproxy: React.FC = () => {
           </SettingItem>
         )}
 
-        {values.mode === 'auto' && (
+        {!remote && values.mode === 'auto' && (
           <SettingItem title={t('sysproxy.mode.title')}>
             <Button size="sm" onPress={() => setOpenPacEditor(true)} variant="bordered">
               {t('sysproxy.pac.edit')}
             </Button>
           </SettingItem>
         )}
-        {values.mode === 'manual' && (
+        {(remote || values.mode === 'manual') && (
           <>
             <SettingItem title={t('sysproxy.bypass.addDefault')} divider>
               <Button

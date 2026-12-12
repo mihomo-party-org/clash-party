@@ -244,6 +244,18 @@ describe('completeCoreStartup', () => {
   })
 })
 
+describe('remote Mihomo startup', () => {
+  it('connects without starting the bundled binary, including on reconnect', async () => {
+    const { configureRemoteCore } = await import('./remoteCore')
+    configureRemoteCore({ enabled: true, url: 'http://192.168.1.5:9090', proxyPort: 7890 })
+    const { startCoreForStartup, restartCore } = await import('./manager')
+
+    await expect(startCoreForStartup()).resolves.toEqual([])
+    await expect(restartCore()).resolves.toBeUndefined()
+    expect(h.spawn).not.toHaveBeenCalled()
+  })
+})
+
 describe('restartCore', () => {
   beforeEach(() => {
     h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info', tun: { enable: false } })

@@ -1,6 +1,7 @@
 import { Notification } from 'electron'
 import i18next from 'i18next'
 import { addProfileItem } from './config'
+import { isRemoteCoreEnabled } from './core/remoteCore'
 import { installRemotePlugin, loginPlugin } from './resolve/plugin'
 import { mainWindow } from './window'
 import { safeShowErrorBox } from './utils/init'
@@ -16,6 +17,10 @@ export async function handleDeepLink(url: string): Promise<void> {
   if (!findDeepLink([url])) return
 
   const urlObj = new URL(url)
+  if (isRemoteCoreEnabled() && ['install-config', 'install-plugin'].includes(urlObj.host)) {
+    safeShowErrorBox('remoteCore.title', i18next.t('remoteCore.importLocally'))
+    return
+  }
   switch (urlObj.host) {
     case 'install-config': {
       try {

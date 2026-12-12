@@ -3,7 +3,8 @@ import { existsSync } from 'fs'
 import { controledMihomoConfigPath } from '../utils/dirs'
 import { parse, stringify } from '../utils/yaml'
 import { generateProfile } from '../core/factory'
-import { patchMihomoConfig, startMihomoLogs } from '../core/mihomoApi'
+import { mihomoRemoteMode, patchMihomoConfig, startMihomoLogs } from '../core/mihomoApi'
+import { isRemoteCoreEnabled } from '../core/remoteCore'
 import { defaultControledMihomoConfig } from '../utils/template'
 import { deepMerge } from '../utils/merge'
 import { createLogger } from '../utils/logger'
@@ -41,6 +42,11 @@ function cloneDefaultControledMihomoConfig(): Partial<IMihomoConfig> {
 }
 
 export async function getControledMihomoConfig(force = false): Promise<Partial<IMihomoConfig>> {
+  if (isRemoteCoreEnabled()) return { mode: await mihomoRemoteMode() }
+  return getLocalMihomoConfig(force)
+}
+
+export async function getLocalMihomoConfig(force = false): Promise<Partial<IMihomoConfig>> {
   if (force || !controledMihomoConfig) {
     if (existsSync(controledMihomoConfigPath())) {
       const data = await readFile(controledMihomoConfigPath(), 'utf-8')
@@ -76,6 +82,7 @@ export async function getControledMihomoConfig(force = false): Promise<Partial<I
 }
 
 export async function patchControledMihomoConfig(patch: Partial<IMihomoConfig>): Promise<void> {
+  if (isRemoteCoreEnabled()) return patchMihomoConfig(patch)
   await controledMihomoWriteQueue.run(async () => {
     const appConfig = await getAppConfig()
     const {

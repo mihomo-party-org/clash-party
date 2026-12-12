@@ -282,7 +282,16 @@ interface ISmartModelStatus {
   modified?: number
 }
 
+interface IRemoteCoreSettings {
+  enabled: boolean
+  url: string
+  proxyPort: number
+  secret?: string
+  forwardLocalPort?: boolean
+}
+
 interface IAppConfig {
+  remoteCore?: IRemoteCoreSettings
   mcpEnabled?: boolean
   mcpAllowWrites?: boolean
   mcpAutoApprove?: boolean

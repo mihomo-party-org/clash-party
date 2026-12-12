@@ -36,6 +36,14 @@ import i18next from '../../shared/i18n'
 import { managerLogger } from '../utils/logger'
 import { createCoreLogWritableStream } from '../utils/logFile'
 import { dismissNotification, showNotification } from '../utils/notification'
+import { DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
+import { configureRemoteCore, getCoreSettings, isRemoteCoreEnabled } from './remoteCore'
+import {
+  assertLocalPortAvailable,
+  checkMixedPort,
+  startRemoteForwarding,
+  stopRemoteForwarding
+} from './remoteProxy'
 import {
   startMihomoTraffic,
   startMihomoConnections,
@@ -803,6 +811,7 @@ function setupCoreListeners(
 
   const startMihomoApiStreams = async (): Promise<void> => {
     await waitForCoreReady()
+    if (child !== proc) return
     await getAxios(true)
     await Promise.all([
       startMihomoTraffic(),
@@ -939,7 +948,9 @@ function setupCoreListeners(
         })
       ])
 
-      await startMihomoApiStreams()
+      await startMihomoApiStreams().catch((error) => {
+        managerLogger.warn('Failed to open local core streams', error)
+      })
     }
   })
 
@@ -965,8 +976,29 @@ interface CoreStartAttempt {
   readiness: Promise<Promise<void>[]>
 }
 
+async function connectRemoteCore(): Promise<Promise<void>[]> {
+  await getAxios(true)
+  await Promise.all([
+    startMihomoTraffic(),
+    startMihomoMemory(),
+    startMihomoLogs(),
+    startMihomoConnections()
+  ])
+  if (getCoreSettings()?.forwardLocalPort) {
+    const { getLocalMihomoConfig } = await import('../config/controledMihomo')
+    const port = (await getLocalMihomoConfig())['mixed-port'] ?? DEFAULT_MIHOMO_PORTS.mixed
+    if (port) await startRemoteForwarding(port)
+  }
+  return []
+}
+
 async function startCoreInternal(detached = false, skipStop = false): Promise<CoreStartAttempt> {
   ensureNotShuttingDown()
+  if (isRemoteCoreEnabled()) {
+    await stopPidFileCore()
+    ensureNotShuttingDown()
+    return { readiness: connectRemoteCore() }
+  }
   clearTailscaleAuthNotifications()
   directCoreLogLineBuffer = ''
   const config = await prepareCore(detached, skipStop)
@@ -1025,6 +1057,41 @@ function queueCoreStart(detached = false, skipStop = false): Promise<Promise<voi
 export function startCore(detached = false, skipStop = false): Promise<Promise<void>[]> {
   ensureCoreOperationAllowed()
   return queueCoreStart(detached, skipStop)
+}
+
+export function replaceCore(target: IRemoteCoreSettings | undefined): Promise<void> {
+  ensureCoreOperationAllowed()
+  if (pendingRestart) throw new Error(i18next.t('remoteCore.switching'))
+  return runTrackedRestart(() =>
+    runCoreOperation(async () => {
+      ensureCoreOperationAllowed()
+      if (isRemoteCoreEnabled()) {
+        stopRemoteForwarding()
+        stopCoreProcessAndStreams()
+      } else {
+        cleanupCoreWatcher()
+        await stopCoreInternal()
+      }
+      configureRemoteCore(target)
+      let localPort: number | undefined
+      if (!target?.enabled) {
+        localPort = (await getControledMihomoConfig())['mixed-port'] ?? DEFAULT_MIHOMO_PORTS.mixed
+        if (!localPort && (await getAppConfig()).sysProxy.enable) {
+          throw new Error(i18next.t('remoteCore.proxyFailed'))
+        }
+        if (localPort) await assertLocalPortAvailable(localPort)
+      }
+      const attempt = await startCoreInternal(false, true)
+      await attempt.readiness
+      ensureNotShuttingDown()
+      if (!isRemoteCoreEnabled()) {
+        await waitForCoreReady()
+        if (localPort) await checkMixedPort('127.0.0.1', localPort)
+        if (!hasCoreProcess()) throw new Error(i18next.t('mihomo.error.coreStartFailed'))
+        initCoreWatcher()
+      }
+    })
+  )
 }
 
 // 启动期唯一的例外入口：安全检查通过后由主流程调用，仍受退出状态保护。
@@ -1117,7 +1184,9 @@ export async function stopCore(force = false): Promise<void> {
 export async function stopCoreForExit(): Promise<void> {
   coreOperationPhase = 'shutting-down'
   cancelAutomaticRestart()
+  stopRemoteForwarding()
   const stoppedChild = stopCoreProcessAndStreams(true, true)
+  if (isRemoteCoreEnabled()) return
   await Promise.allSettled([
     recoverDNS({ force: true, timeout: 750 }),
     cleanupStoppedCoreResources(),
@@ -1231,6 +1300,10 @@ async function restartCoreAfterUnexpectedExit(): Promise<void> {
 
 export function restartCore(forceStop = false): Promise<void> {
   ensureCoreOperationAllowed()
+  if (isRemoteCoreEnabled())
+    return runCoreOperation(async () => {
+      await connectRemoteCore()
+    })
   if (!pendingRestart) return runTrackedRestart(() => restartCoreOnce(forceStop))
   // 重启已在进行：并入排队项，等当前一步完成后按最新配置再重启一次
   if (queuedRestart) {
@@ -1290,6 +1363,12 @@ export async function keepCoreAlive(): Promise<boolean> {
 
 // 退出但保持核心运行
 export async function quitWithoutCore(): Promise<void> {
+  if (isRemoteCoreEnabled()) {
+    await switchPacSysProxyToManual()
+    await stopCoreForExit()
+    app.exit()
+    return
+  }
   managerLogger.info(`Starting lightweight mode on platform: ${process.platform}`)
   if (!(await keepCoreAlive())) return
   await startMonitor(true)
@@ -1334,6 +1413,7 @@ export async function checkProfileConfig(
   ageSecretKey?: string,
   opts: CheckProfileOptions = {}
 ): Promise<void> {
+  if (isRemoteCoreEnabled()) throw new Error(i18next.t('remoteCore.managedOnServer'))
   const corePath = mihomoCorePath(core)
   await syncSmartModelToTestDir()
 

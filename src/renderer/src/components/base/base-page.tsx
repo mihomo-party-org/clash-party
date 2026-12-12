@@ -49,6 +49,16 @@ const BasePage = forwardRef<HTMLDivElement, Props>((props, ref) => {
         <div className="app-drag p-2 flex justify-between h-12">
           <div className="title min-w-0 h-full truncate whitespace-nowrap text-lg leading-8">
             {props.title}
+            {appConfig?.remoteCore?.url && (
+              <span
+                title={
+                  appConfig.remoteCore.enabled ? appConfig.remoteCore.url : t('remoteCore.local')
+                }
+                className="ml-2 inline-flex rounded-md bg-primary/10 px-2 align-middle text-xs font-medium leading-5 text-primary"
+              >
+                {t(appConfig.remoteCore.enabled ? 'remoteCore.remote' : 'remoteCore.local')}
+              </span>
+            )}
           </div>
           <div style={{ marginRight: overlayWidth }} className="header flex gap-1 h-full">
             {props.header}

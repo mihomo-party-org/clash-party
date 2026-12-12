@@ -11,6 +11,7 @@ import { logger } from '../utils/logger'
 const intervalPool: Record<string, Cron | NodeJS.Timeout> = {}
 const delayedUpdatePool: Record<string, NodeJS.Timeout> = {}
 const updatingProfileIds = new Set<string>()
+let suspended = false
 
 // 定时触发的订阅刷新至少间隔 1 分钟
 const MIN_INTERVAL_MS = 60 * 1000
@@ -29,7 +30,7 @@ function intervalDelayMs(interval: unknown): number | undefined {
 }
 
 async function updateProfile(id: string): Promise<void> {
-  if (updatingProfileIds.has(id)) return
+  if (suspended || updatingProfileIds.has(id)) return
   updatingProfileIds.add(id)
   try {
     const item = await getProfileItem(id)
@@ -93,6 +94,7 @@ function scheduleProfileUpdate(item: IProfileItem): void {
 }
 
 function scheduleDelayedCurrentUpdate(item: IProfileItem): void {
+  if (suspended) return
   const delayMs = intervalDelayMs(item.interval)
   if (!delayMs) return
 
@@ -110,18 +112,26 @@ function scheduleDelayedCurrentUpdate(item: IProfileItem): void {
   )
 }
 
-export async function initProfileUpdater(): Promise<void> {
+export async function stopProfileUpdater(): Promise<void> {
+  suspended = true
+  const ids = new Set([...Object.keys(intervalPool), ...Object.keys(delayedUpdatePool)])
+  await Promise.all([...ids].map(removeProfileUpdater))
+}
+
+export async function initProfileUpdater(onStartup = true): Promise<void> {
+  suspended = false
   const { autoUpdateProfileOnStart = true } = await getAppConfig()
   const { items = [], current } = await getProfileConfig()
   const currentItem = await getCurrentProfileItem()
 
   for (const item of items.filter((i) => i.id !== current)) {
+    if (suspended) return
     await auditPluginProfileVault(item)
 
     if (item.type === 'remote' && item.autoUpdate && item.interval) {
       await addProfileUpdater(item)
 
-      if (autoUpdateProfileOnStart) {
+      if (onStartup && autoUpdateProfileOnStart && !suspended) {
         try {
           await addProfileItem(item)
         } catch (e) {
@@ -141,7 +151,7 @@ export async function initProfileUpdater(): Promise<void> {
     const currentId = currentItem.id
     await addProfileUpdater(currentItem)
 
-    if (autoUpdateProfileOnStart) {
+    if (onStartup && autoUpdateProfileOnStart && !suspended) {
       try {
         await addProfileItem(currentItem)
       } catch (e) {
@@ -165,7 +175,7 @@ export async function initProfileUpdater(): Promise<void> {
 
 export async function addProfileUpdater(item: IProfileItem): Promise<void> {
   await removeProfileUpdater(item.id)
-  scheduleProfileUpdate(item)
+  if (!suspended) scheduleProfileUpdate(item)
 }
 
 export async function removeProfileUpdater(id: string): Promise<void> {

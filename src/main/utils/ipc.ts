@@ -128,6 +128,7 @@ import { exportGistAgeSecretKey, generateGistAgeKeyPair, getGistUrl } from '../r
 import { startMonitor } from '../resolve/trafficMonitor'
 import {
   closeFloatingWindow,
+  floatingWindow,
   recreateFloatingWindow,
   showContextMenu,
   showFloatingWindow
@@ -166,6 +167,8 @@ import {
   previewLocalConfig,
   exportLocalConfig
 } from '../local/service'
+import { getCoreSettings, isRemoteCoreEnabled } from '../core/remoteCore'
+import { isSwitchingCore, switchCore } from '../core/switchCore'
 import { getImageDataURL } from './image'
 import { get as httpGet } from './chromeRequest'
 import { getAppInfo } from './app-info'
@@ -194,10 +197,62 @@ function wrapAsync<T extends AsyncFn>(
   }
 }
 
+const localOnly = new Set([
+  'setProfileConfig',
+  'setProfileStr',
+  'addProfileItem',
+  'removeProfileItem',
+  'updateProfileItem',
+  'changeCurrentProfile',
+  'addProfileUpdater',
+  'removeProfileUpdater',
+  'getRuntimeConfig',
+  'getRuntimeConfigStr',
+  'mihomoHotReloadConfig',
+  'ensureSubStoreServices',
+  'createLocalNodes',
+  'saveLocalNode',
+  'removeLocalNode',
+  'saveLocalRules',
+  'saveLocalRuleProvider',
+  'createLocalProxyGroup',
+  'saveLocalProxyGroup',
+  'removeLocalProxyGroup',
+  'reorderLocalProxyGroups',
+  'saveLocalProvider'
+])
+
 function registerHandlers(handlers: Record<string, AsyncFn | SyncFn>, async = true): void {
   for (const [channel, handler] of Object.entries(handlers)) {
     if (async) {
-      ipcMain.handle(channel, (_e, ...args) => wrapAsync(handler as AsyncFn)(...args))
+      ipcMain.handle(channel, (_e, ...args) => {
+        if (isRemoteCoreEnabled() && localOnly.has(channel)) {
+          return { invokeError: i18next.t('remoteCore.managedOnServer') }
+        }
+        if (
+          isSwitchingCore() &&
+          (localOnly.has(channel) ||
+            [
+              'mihomoChangeProxy',
+              'mihomoUnfixedProxy',
+              'mihomoUpdateProxyProviders',
+              'mihomoUpdateRuleProviders',
+              'mihomoCloseConnection',
+              'mihomoCloseAllConnections',
+              'mihomoRulesDisable',
+              'mihomoUpgrade',
+              'mihomoUpgradeUI',
+              'mihomoUpgradeGeo',
+              'patchControledMihomoConfig',
+              'patchMihomoConfig',
+              'restartCore',
+              'triggerSysProxy'
+            ].includes(channel))
+        ) {
+          return { invokeError: i18next.t('remoteCore.switching') }
+        }
+        return wrapAsync(handler as AsyncFn)(...args)
+      })
     } else {
       ipcMain.handle(channel, (_e, ...args) => (handler as SyncFn)(...args))
     }
@@ -301,15 +356,28 @@ const asyncHandlers: Record<string, AsyncFn> = {
   enableAutoRun,
   disableAutoRun,
   // Config
-  getAppConfig,
-  patchAppConfig,
+  getAppConfig: async (force?: boolean) => ({
+    ...(await getAppConfig(force)),
+    remoteCore: getCoreSettings()
+  }),
+  patchAppConfig: async (patch: Partial<IAppConfig>) => {
+    if ('remoteCore' in patch) throw new Error(i18next.t('remoteCore.switching'))
+    await patchAppConfig(patch)
+  },
+  switchCore: async (next: IRemoteCoreSettings) => {
+    await switchCore(next)
+    ipcMain.emit('updateTrayMenu')
+    floatingWindow?.webContents.send('appConfigUpdated')
+    floatingWindow?.webContents.send('controledMihomoConfigUpdated')
+  },
   importMcpAgent: async (agent: McpAgent) => (await import('../mcp/agents')).importMcpAgent(agent),
   getControledMihomoConfig,
   patchControledMihomoConfig,
   setControlDns,
   takeDnsOverrideAutoDisabledNotice,
   // Profile
-  getProfileConfig,
+  getProfileConfig: async (force?: boolean) =>
+    isRemoteCoreEnabled() ? { current: '', items: [] } : getProfileConfig(force),
   setProfileConfig,
   getCurrentProfileItem,
   getProfileItem,

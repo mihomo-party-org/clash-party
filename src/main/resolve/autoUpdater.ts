@@ -13,6 +13,7 @@ import { dataDir, exeDir, exePath, isPortable, resourcesFilesDir } from '../util
 import { getAppConfig, getControledMihomoConfig } from '../config'
 import { DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
 import { checkAdminPrivileges } from '../core/manager'
+import { getRemoteCore } from '../core/remoteCore'
 import { parse } from '../utils/yaml'
 import * as chromeRequest from '../utils/chromeRequest'
 
@@ -67,6 +68,8 @@ type UpdaterProxy = { protocol: 'http'; host: string; port: number } | false
 // 直接拿 0 去拼代理会打到 127.0.0.1:0，检查更新和下载更新都必然失败，
 // 所以端口未启用时要显式走直连。
 function updaterProxy(mixedPort: number): UpdaterProxy {
+  const remote = getRemoteCore()
+  if (remote) return { protocol: 'http', host: remote.hostname, port: remote.proxyPort }
   return mixedPort ? { protocol: 'http', host: '127.0.0.1', port: mixedPort } : false
 }
 

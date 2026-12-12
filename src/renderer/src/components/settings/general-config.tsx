@@ -325,15 +325,17 @@ const GeneralConfig: React.FC = () => {
             }}
           />
         </SettingItem>
-        <SettingItem title={t('settings.autoUpdateProfileOnStart')} divider>
-          <Switch
-            size="sm"
-            isSelected={autoUpdateProfileOnStart}
-            onValueChange={(v) => {
-              patchAppConfig({ autoUpdateProfileOnStart: v })
-            }}
-          />
-        </SettingItem>
+        {!appConfig?.remoteCore?.enabled && (
+          <SettingItem title={t('settings.autoUpdateProfileOnStart')} divider>
+            <Switch
+              size="sm"
+              isSelected={autoUpdateProfileOnStart}
+              onValueChange={(v) => {
+                patchAppConfig({ autoUpdateProfileOnStart: v })
+              }}
+            />
+          </SettingItem>
+        )}
         <SettingItem title={t('settings.autoCheckUpdate')} divider>
           <Switch
             size="sm"

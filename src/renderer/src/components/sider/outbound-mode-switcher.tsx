@@ -16,14 +16,14 @@ const OutboundModeSwitcher: React.FC<Props> = ({ iconOnly, expanded = false }: P
   const { controledMihomoConfig, patchControledMihomoConfig } = useControledMihomoConfig()
   const { mutate: mutateGroups } = useGroups()
   const { appConfig } = useAppConfig()
-  const { autoCloseConnection = true, disableAnimations = false } = appConfig || {}
+  const { autoCloseConnection = true, disableAnimations = false, remoteCore } = appConfig || {}
   const { mode } = controledMihomoConfig || {}
 
   const onChangeMode = async (mode: OutboundMode): Promise<void> => {
     await patchControledMihomoConfig({ mode })
-    await patchMihomoConfig({ mode })
-    if (autoCloseConnection) {
-      await mihomoCloseAllConnections()
+    if (!remoteCore?.enabled) {
+      await patchMihomoConfig({ mode })
+      if (autoCloseConnection) await mihomoCloseAllConnections()
     }
     mutateGroups()
     window.electron.ipcRenderer.send('updateTrayMenu')

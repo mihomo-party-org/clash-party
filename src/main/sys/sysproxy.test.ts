@@ -68,6 +68,19 @@ afterEach(() => {
 })
 
 describe('switchPacSysProxyToManual', () => {
+  it('sends Windows system proxy traffic to the NAS without starting PAC', async () => {
+    const { triggerSysProxy } = await load('win32')
+    const { configureRemoteCore } = await import('../core/remoteCore')
+    configureRemoteCore({ enabled: true, url: 'http://192.168.1.5:9090', proxyPort: 7890 })
+
+    await triggerSysProxy(true)
+    expect(h.calls.at(-1)).toBe('manual true 192.168.1.5:7890 localhost;127.*')
+    expect(h.startPacServer).not.toHaveBeenCalled()
+
+    await triggerSysProxy(false)
+    expect(h.calls.slice(-2)).toEqual(['auto false ', 'manual false :0 '])
+  })
+
   it('replaces the PAC address with the core port on Windows', async () => {
     const { switchPacSysProxyToManual } = await load('win32')
 

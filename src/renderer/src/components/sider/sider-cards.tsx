@@ -27,7 +27,7 @@ import SubStoreCard from '@renderer/components/sider/substore-card'
 import NetworkCard from '@renderer/components/sider/network-card'
 import UsageCard from '@renderer/components/sider/usage-card'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { mergeSiderOrder, SIDER_CARD_ROUTES } from '@renderer/utils/sider'
+import { localOnlyCards, mergeSiderOrder, SIDER_CARD_ROUTES } from '@renderer/utils/sider'
 import { markInitialContentPartReady } from '@renderer/utils/startup'
 import { DEFAULT_SIDER_ORDER } from '../../../../shared/appConfig'
 
@@ -88,7 +88,10 @@ const SiderCards = (props: Props): React.JSX.Element => {
         return
       }
     }
-    const dest = SIDER_CARD_ROUTES[activeId]
+    const dest =
+      activeId === 'mihomo' && appConfig?.remoteCore?.enabled
+        ? '/settings'
+        : SIDER_CARD_ROUTES[activeId]
     if (dest) navigate(dest)
   }
 
@@ -102,7 +105,11 @@ const SiderCards = (props: Props): React.JSX.Element => {
     return closestCorners(args)
   }
 
-  const cards = order.map((key) => {
+  if (!appConfig) return <></>
+  const visibleCards = appConfig.remoteCore?.enabled
+    ? order.filter((key) => !localOnlyCards.has(key))
+    : order
+  const cards = visibleCards.map((key) => {
     const Component = componentMap[key]
     return <Component key={key} iconOnly={iconOnly} expanded={expanded} />
   })
@@ -124,7 +131,7 @@ const SiderCards = (props: Props): React.JSX.Element => {
         modifiers={[lockTransform]}
       >
         <div className="grid grid-cols-2 gap-2 m-2">
-          <SortableContext items={order}>{cards}</SortableContext>
+          <SortableContext items={visibleCards}>{cards}</SortableContext>
         </div>
       </DndContext>
     </div>

@@ -1,6 +1,7 @@
 import React, { createContext, useContext, ReactNode } from 'react'
 import useSWR, { KeyedMutator } from 'swr'
 import { mihomoGroups } from '@renderer/utils/ipc'
+import { useAppConfig } from './use-app-config'
 
 interface GroupsContextType {
   groups: IMihomoMixedGroup[] | undefined
@@ -12,6 +13,8 @@ interface GroupsContextType {
 const GroupsContext = createContext<GroupsContextType | undefined>(undefined)
 
 export const GroupsProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const { appConfig } = useAppConfig()
+  const remote = appConfig?.remoteCore?.enabled === true
   const [showHidden, setShowHidden] = React.useState(false)
   const { data: groups, mutate } = useSWR<IMihomoMixedGroup[]>(
     ['mihomoGroups', showHidden],
@@ -19,11 +22,11 @@ export const GroupsProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     {
       errorRetryInterval: 200,
       errorRetryCount: 10,
-      refreshInterval: 30000,
+      refreshInterval: remote ? 0 : 30000,
       refreshWhenOffline: true,
       dedupingInterval: 5000,
       keepPreviousData: true,
-      revalidateOnFocus: false
+      revalidateOnFocus: remote
     }
   )
 

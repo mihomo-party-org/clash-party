@@ -280,6 +280,7 @@ const Proxies: React.FC = () => {
     proxyDisplayOrder = 'default',
     autoCloseConnection = true,
     autoCloseConnectionOnlyGroup = false,
+    remoteCore,
     proxyCols = 'auto',
     delayTestConcurrency = DEFAULT_DELAY_TEST_CONCURRENCY
   } = appConfig || {}
@@ -378,13 +379,19 @@ const Proxies: React.FC = () => {
 
   const onChangeProxy = useCallback(
     async (group: string, proxy: string): Promise<void> => {
-      await mihomoChangeProxy(group, proxy)
-      if (autoCloseConnection) {
-        await mihomoCloseAllConnections(autoCloseConnectionOnlyGroup ? group : undefined)
+      try {
+        await mihomoChangeProxy(group, proxy)
+        if (autoCloseConnection && !remoteCore?.enabled) {
+          await mihomoCloseAllConnections(autoCloseConnectionOnlyGroup ? group : undefined)
+        }
+      } catch (error) {
+        toast.error(String(error))
+      } finally {
+        await mutate()
+        if (remoteCore?.enabled) window.electron.ipcRenderer.send('updateTrayMenu')
       }
-      mutate()
     },
-    [autoCloseConnection, autoCloseConnectionOnlyGroup, mutate]
+    [autoCloseConnection, autoCloseConnectionOnlyGroup, remoteCore?.enabled, mutate]
   )
 
   const onProxyDelay = useCallback(

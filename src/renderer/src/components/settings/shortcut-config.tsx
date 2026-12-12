@@ -86,15 +86,17 @@ const ShortcutConfig: React.FC = () => {
           />
         </div>
       </SettingItem>
-      <SettingItem title={t('shortcuts.toggleTun')} divider>
-        <div className="flex justify-end w-[60%]">
-          <ShortcutInput
-            value={triggerTunShortcut}
-            patchAppConfig={patchAppConfig}
-            action="triggerTunShortcut"
-          />
-        </div>
-      </SettingItem>
+      {!appConfig?.remoteCore?.enabled && (
+        <SettingItem title={t('shortcuts.toggleTun')} divider>
+          <div className="flex justify-end w-[60%]">
+            <ShortcutInput
+              value={triggerTunShortcut}
+              patchAppConfig={patchAppConfig}
+              action="triggerTunShortcut"
+            />
+          </div>
+        </SettingItem>
+      )}
       <SettingItem title={t('shortcuts.toggleRuleMode')} divider>
         <div className="flex justify-end w-[60%]">
           <ShortcutInput

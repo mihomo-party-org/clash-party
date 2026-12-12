@@ -4,6 +4,7 @@ import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { Radio, RadioGroup } from '@heroui/react'
 import { useTranslation } from 'react-i18next'
 import type { FC } from 'react'
+import { localOnlyCards } from '@renderer/utils/sider'
 
 const titleMap: Record<string, string> = {
   sysproxyCardStatus: 'sider.cards.systemProxy',
@@ -51,7 +52,11 @@ const SiderConfig: FC = () => {
     usageCardStatus: appConfig?.usageCardStatus || 'col-span-1'
   }
 
-  const cardStatusEntries = Object.entries(cardStatus)
+  const cardStatusEntries = Object.entries(cardStatus).filter(
+    ([key]) =>
+      !appConfig?.remoteCore?.enabled ||
+      !localOnlyCards.has(key.replace(/CardStatus$/, '') as SiderCardKey)
+  )
 
   return (
     <SettingCard title={t('sider.title')}>

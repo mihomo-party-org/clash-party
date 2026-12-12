@@ -63,6 +63,7 @@ interface IpcApi {
   // Config
   getAppConfig: (force?: boolean) => Promise<IAppConfig>
   patchAppConfig: (patch: Partial<IAppConfig>) => Promise<void>
+  switchCore: (next: IRemoteCoreSettings) => Promise<void>
   importMcpAgent: (agent: McpAgent) => Promise<McpAgentImportResult>
   setControlDns: (enabled: boolean, confirmation?: string) => Promise<IControlDnsApplyResult>
   takeDnsOverrideAutoDisabledNotice: () => Promise<boolean>
@@ -314,6 +315,7 @@ export const {
   // Config
   getAppConfig,
   patchAppConfig,
+  switchCore,
   importMcpAgent,
   setControlDns,
   takeDnsOverrideAutoDisabledNotice,

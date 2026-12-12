@@ -23,6 +23,9 @@ const MihomoCoreCard: React.FC<Props> = (props) => {
   const { appConfig } = useAppConfig()
   const { iconOnly, expanded } = props
   const { mihomoCoreCardStatus = 'col-span-2', disableAnimations = false } = appConfig || {}
+  const remote = appConfig?.remoteCore?.enabled
+  const coreTitle = remote ? 'remoteCore.title' : 'sider.cards.core'
+  const restartTitle = remote ? 'remoteCore.reconnect' : 'mihomo.restart'
   const { data: version, mutate } = useSWR('mihomoVersion', mihomoVersion)
   const location = useLocation()
   const match = location.pathname.includes('/mihomo')
@@ -60,8 +63,8 @@ const MihomoCoreCard: React.FC<Props> = (props) => {
     return (
       <SiderItem
         className={mihomoCoreCardStatus}
-        title={t('sider.cards.core')}
-        route="/mihomo"
+        title={t(coreTitle)}
+        route={remote ? '/settings' : '/mihomo'}
         icon={<LuCpu className="text-[20px]" />}
         expanded={expanded}
       />
@@ -106,7 +109,7 @@ const MihomoCoreCard: React.FC<Props> = (props) => {
                 variant="light"
                 color="default"
                 className="shrink-0"
-                title={t('mihomo.restart')}
+                title={t(restartTitle)}
                 disabled={restarting}
                 onPress={async () => {
                   setRestarting(true)
@@ -130,7 +133,7 @@ const MihomoCoreCard: React.FC<Props> = (props) => {
             <div
               className={`flex justify-between w-full text-md font-bold ${match ? 'text-primary-foreground' : 'text-foreground'}`}
             >
-              <h4>{t('sider.cards.core')}</h4>
+              <h4>{t(coreTitle)}</h4>
               <h4>{calcTraffic(mem)}</h4>
             </div>
           </CardFooter>
@@ -162,7 +165,7 @@ const MihomoCoreCard: React.FC<Props> = (props) => {
                 variant="light"
                 color="default"
                 className="mr-2 mt-2"
-                title={t('mihomo.restart')}
+                title={t(restartTitle)}
                 disabled={restarting}
                 onPress={async () => {
                   setRestarting(true)
