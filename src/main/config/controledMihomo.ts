@@ -75,7 +75,10 @@ export async function getControledMihomoConfig(force = false): Promise<Partial<I
   return controledMihomoConfig
 }
 
-export async function patchControledMihomoConfig(patch: Partial<IMihomoConfig>): Promise<void> {
+export async function patchControledMihomoConfig(
+  patch: Partial<IMihomoConfig>,
+  options: { skipHotPatch?: boolean } = {}
+): Promise<void> {
   await controledMihomoWriteQueue.run(async () => {
     const appConfig = await getAppConfig()
     const {
@@ -154,13 +157,15 @@ export async function patchControledMihomoConfig(patch: Partial<IMihomoConfig>):
     }
 
     // 优先对运行中内核进行热更新，避免无意义重启
-    try {
-      await patchMihomoConfig(nextPatch)
-    } catch (error) {
-      controledMihomoLogger.warn(
-        'Hot patch /configs failed, changes will apply on next restart',
-        error
-      )
+    if (!options.skipHotPatch) {
+      try {
+        await patchMihomoConfig(nextPatch)
+      } catch (error) {
+        controledMihomoLogger.warn(
+          'Hot patch /configs failed, changes will apply on next restart',
+          error
+        )
+      }
     }
 
     // 与核心启停一致：开启时按设置改为公共 DNS，关闭时总是恢复（没有改过时 recoverDNS 什么也不做）

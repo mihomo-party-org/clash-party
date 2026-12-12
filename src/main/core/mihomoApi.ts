@@ -25,7 +25,9 @@ import {
   clearTailscaleAuthNotifications,
   getMihomoControllerEndpoint,
   hasCoreProcess,
-  restartCore
+  needsCoreRestartForTun,
+  restartCore,
+  syncUpgradedBlessedCore
 } from './manager'
 import { startProxyProviderWatcher } from './providerWatcher'
 
@@ -249,17 +251,23 @@ export async function mihomoVersion(): Promise<IMihomoVersion> {
   return await instance.get('/version')
 }
 
-export const patchMihomoConfig = async (patch: Partial<IMihomoConfig>): Promise<void> => {
+export const patchMihomoConfig = async (patch: Partial<IMihomoConfig>): Promise<boolean> => {
   const patchConfig = async (): Promise<void> => {
     const instance = await getAxios()
     await instance.patch('/configs', patch)
   }
 
+  let restarted = false
   // Configuration patches can also be the first recovery action after startup
   // failed. Do not start the core during pre-ready migrations.
   if (!hasCoreProcess() && app.isReady()) {
     mihomoApiLogger.warn('Core is not running, restarting core before config patch')
     await restartCore()
+    restarted = true
+  } else if (patch.tun?.enable === true && app.isReady() && (await needsCoreRestartForTun())) {
+    mihomoApiLogger.info('Restarting core to apply newly granted TUN privileges')
+    await restartCore()
+    return true
   }
 
   try {
@@ -269,8 +277,10 @@ export const patchMihomoConfig = async (patch: Partial<IMihomoConfig>): Promise<
 
     mihomoApiLogger.warn('Core exited before config patch completed, restarting core', error)
     await restartCore()
+    restarted = true
     await patchConfig()
   }
+  return restarted
 }
 
 export const mihomoCloseConnection = async (id: string): Promise<void> => {
@@ -475,7 +485,10 @@ export const mihomoGroupDelay = async (group: string, url?: string): Promise<IMi
 
 export const mihomoUpgrade = async (): Promise<void> => {
   const instance = await getAxios()
-  return await instance.post('/upgrade', undefined, { timeout: 90000 })
+  await instance.post('/upgrade', undefined, { timeout: 90000 })
+  await syncUpgradedBlessedCore().catch((e) =>
+    mihomoApiLogger.warn('Failed to sync self-upgraded blessed core', e)
+  )
 }
 
 export const mihomoUpgradeUI = async (): Promise<void> => {

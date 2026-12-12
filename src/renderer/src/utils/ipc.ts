@@ -186,9 +186,13 @@ interface IpcApi {
   checkAdminPrivileges: () => Promise<boolean>
   restartAsAdmin: () => Promise<void>
   checkMihomoCorePermissions: () => Promise<boolean>
+  requestTunPermissions: () => Promise<void>
   checkHighPrivilegeCore: () => Promise<boolean>
   showTunPermissionDialog: () => Promise<boolean>
   showErrorDialog: (title: string, message: string) => Promise<void>
+  getTunElevationStatus: () => Promise<ITunElevationStatus>
+  uninstallTunService: () => Promise<void>
+  submitSudoPassword: (requestId: string, password: string | null) => Promise<boolean>
   openUWPTool: () => Promise<void>
   setupFirewall: () => Promise<void>
   getInterfaces: () => Promise<Record<string, NetworkInterfaceInfo[]>>
@@ -386,9 +390,13 @@ export const {
   checkAdminPrivileges,
   restartAsAdmin,
   checkMihomoCorePermissions,
+  requestTunPermissions,
   checkHighPrivilegeCore,
   showTunPermissionDialog,
   showErrorDialog,
+  getTunElevationStatus,
+  uninstallTunService,
+  submitSudoPassword,
   openUWPTool,
   setupFirewall,
   getInterfaces,

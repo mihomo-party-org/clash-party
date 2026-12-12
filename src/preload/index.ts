@@ -112,6 +112,9 @@ const validInvokeChannels = [
   'checkHighPrivilegeCore',
   'showTunPermissionDialog',
   'showErrorDialog',
+  'getTunElevationStatus',
+  'uninstallTunService',
+  'submitSudoPassword',
   'openUWPTool',
   'setupFirewall',
   'getInterfaces',
@@ -212,7 +215,8 @@ const validListenChannels = [
   'updateDownloadProgress',
   'pluginConfigUpdated',
   'openPluginFile',
-  'dnsOverrideAutoDisabled'
+  'dnsOverrideAutoDisabled',
+  'sudoPasswordPrompt'
 ] as const
 
 // 允许的 send channels 白名单

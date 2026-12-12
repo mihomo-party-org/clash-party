@@ -62,7 +62,10 @@ const h = vi.hoisted(() => ({
   getControledMihomoConfig: vi.fn(),
   clearTailscaleAuthNotifications: vi.fn(),
   generateProfile: vi.fn(),
-  axiosPut: vi.fn()
+  axiosPut: vi.fn(),
+  axiosPatch: vi.fn(),
+  needsCoreRestartForTun: vi.fn(),
+  restartCore: vi.fn()
 }))
 
 vi.mock('axios', () => ({
@@ -71,6 +74,7 @@ vi.mock('axios', () => ({
       h.axiosConfigs.push(config)
       return {
         put: h.axiosPut,
+        patch: h.axiosPatch,
         interceptors: { response: { use: vi.fn() } }
       }
     }
@@ -126,7 +130,9 @@ vi.mock('./manager', () => ({
   clearTailscaleAuthNotifications: h.clearTailscaleAuthNotifications,
   getMihomoControllerEndpoint: () => h.controllerEndpoint,
   hasCoreProcess: () => true,
-  restartCore: vi.fn()
+  needsCoreRestartForTun: h.needsCoreRestartForTun,
+  restartCore: h.restartCore,
+  syncUpgradedBlessedCore: vi.fn().mockResolvedValue(undefined)
 }))
 
 beforeEach(() => {
@@ -140,6 +146,9 @@ beforeEach(() => {
   h.clearTailscaleAuthNotifications.mockReset()
   h.generateProfile.mockReset().mockResolvedValue({ profileId: 'A', dnsGuard: undefined })
   h.axiosPut.mockReset().mockResolvedValue(undefined)
+  h.axiosPatch.mockReset().mockResolvedValue(undefined)
+  h.needsCoreRestartForTun.mockReset().mockResolvedValue(false)
+  h.restartCore.mockReset().mockResolvedValue(undefined)
   setProcessCoreLogAttached(true)
 })
 
@@ -332,5 +341,23 @@ describe('mihomoLogs observer subscription and renderer filtering', () => {
         headers: { Authorization: 'Bearer secret-2' }
       })
     )
+  })
+
+  it('restarts core instead of hot-patching /configs when enabling TUN requires newly granted privileges', async () => {
+    const { patchMihomoConfig } = await import('./mihomoApi')
+
+    h.needsCoreRestartForTun.mockResolvedValueOnce(true)
+    await patchMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+    expect(h.restartCore).toHaveBeenCalledTimes(1)
+    expect(h.axiosPatch).not.toHaveBeenCalled()
+
+    h.restartCore.mockClear()
+    h.needsCoreRestartForTun.mockResolvedValueOnce(false)
+    await patchMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+    expect(h.restartCore).not.toHaveBeenCalled()
+    expect(h.axiosPatch).toHaveBeenCalledWith('/configs', {
+      tun: { enable: true },
+      dns: { enable: true }
+    })
   })
 })
