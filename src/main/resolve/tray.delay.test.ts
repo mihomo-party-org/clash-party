@@ -51,6 +51,7 @@ vi.mock('../sys/sysproxy', () => ({ triggerSysProxy: vi.fn() }))
 vi.mock('../core/manager', () => ({
   quitWithoutCore: vi.fn(),
   checkMihomoCorePermissions: vi.fn(),
+  isElevationCancelledError: vi.fn(() => false),
   requestTunPermissions: vi.fn(),
   restartAsAdmin: vi.fn()
 }))

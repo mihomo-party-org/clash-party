@@ -1,30 +1,62 @@
+import { EventEmitter } from 'events'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
-const CORE_DIR = '/Applications/Clash Party.app/Contents/Resources/sidecar'
+const CORE_DIR = '/opt/clash-party/resources/sidecar'
+const SPECIFIC_CORE_DIR = '/data/cores'
+const HELPER_PATH = '/opt/clash-party/resources/helper/clash-party-helper'
 
 const mocks = vi.hoisted(() => ({
   execFile: vi.fn(),
+  spawn: vi.fn(),
   stat: vi.fn(),
+  lstat: vi.fn(),
+  realpath: vi.fn(),
   readFile: vi.fn(),
+  copyFile: vi.fn(),
+  chmod: vi.fn(),
+  rename: vi.fn(),
   existsSync: vi.fn(),
   checkAdminPrivileges: vi.fn(),
   getAppConfig: vi.fn(),
   appExit: vi.fn(),
-  disableSysProxySync: vi.fn()
+  disableSysProxySync: vi.fn(),
+  helperIsReady: vi.fn(),
+  createWindow: vi.fn(),
+  showMainWindow: vi.fn(),
+  webContentsSend: vi.fn(),
+  mainWindow: null as
+    | (EventEmitter & {
+        isDestroyed: () => boolean
+        webContents: EventEmitter & { send: ReturnType<typeof vi.fn> }
+      })
+    | null
 }))
 
-vi.mock('child_process', () => ({ execFile: mocks.execFile, exec: vi.fn() }))
+vi.mock('child_process', () => ({ execFile: mocks.execFile, spawn: mocks.spawn, exec: vi.fn() }))
 vi.mock('fs/promises', () => ({
+  constants: { COPYFILE_EXCL: 1 },
   stat: mocks.stat,
+  lstat: mocks.lstat,
+  realpath: mocks.realpath,
   readFile: mocks.readFile,
+  copyFile: mocks.copyFile,
+  chmod: mocks.chmod,
+  rename: mocks.rename,
   readdir: vi.fn(),
   rm: vi.fn()
 }))
-vi.mock('fs', () => ({ existsSync: mocks.existsSync }))
+vi.mock('fs', () => ({ existsSync: mocks.existsSync, realpathSync: (p: string) => p }))
 vi.mock('electron', () => ({
   app: { exit: mocks.appExit },
   dialog: {},
   ipcMain: { emit: vi.fn() }
+}))
+vi.mock('../window', () => ({
+  get mainWindow() {
+    return mocks.mainWindow
+  },
+  createWindow: mocks.createWindow,
+  showMainWindow: mocks.showMainWindow
 }))
 vi.mock('../sys/sysproxy', () => ({ disableSysProxySync: mocks.disableSysProxySync }))
 vi.mock('../config', () => ({
@@ -34,8 +66,11 @@ vi.mock('../config', () => ({
 }))
 vi.mock('../utils/dirs', () => ({
   dataDir: () => '/data',
+  linuxHelperPath: () => HELPER_PATH,
   mihomoCoreDir: () => CORE_DIR,
-  mihomoCorePath: (core: string) => `${CORE_DIR}/${core}`
+  specificCoreDir: () => SPECIFIC_CORE_DIR,
+  mihomoCorePath: (core: string) =>
+    core === 'mihomo-specific' ? `${SPECIFIC_CORE_DIR}/mihomo-specific` : `${CORE_DIR}/${core}`
 }))
 vi.mock('../utils/logger', () => ({
   managerLogger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }
@@ -43,6 +78,9 @@ vi.mock('../utils/logger', () => ({
 vi.mock('../sys/autoRun', () => ({ checkAutoRun: vi.fn(), enableAutoRun: vi.fn() }))
 vi.mock('../../shared/i18n', () => ({ default: { t: (key: string) => key } }))
 vi.mock('./admin', () => ({ checkAdminPrivileges: mocks.checkAdminPrivileges }))
+vi.mock('./helperClient', () => ({
+  defaultHelperClient: { isReady: mocks.helperIsReady }
+}))
 vi.mock('./mihomoApi', () => ({ getAxios: vi.fn() }))
 
 const originalPlatform = process.platform
@@ -54,15 +92,30 @@ function setPlatform(platform: NodeJS.Platform): void {
 beforeEach(() => {
   vi.resetModules()
   mocks.execFile.mockReset()
+  mocks.spawn.mockReset()
   mocks.stat.mockReset()
+  mocks.lstat.mockReset()
+  mocks.realpath.mockReset().mockImplementation(async (p: string) => p)
   mocks.readFile
     .mockReset()
     .mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
-  mocks.existsSync.mockReset()
+  mocks.copyFile.mockReset().mockResolvedValue(undefined)
+  mocks.chmod.mockReset().mockResolvedValue(undefined)
+  mocks.rename.mockReset().mockResolvedValue(undefined)
+  mocks.existsSync.mockReset().mockReturnValue(false)
   mocks.checkAdminPrivileges.mockReset()
   mocks.getAppConfig.mockReset().mockResolvedValue({ core: 'mihomo' })
   mocks.appExit.mockReset()
   mocks.disableSysProxySync.mockReset()
+  mocks.helperIsReady.mockReset().mockResolvedValue(false)
+  mocks.createWindow.mockReset()
+  mocks.showMainWindow.mockReset()
+  mocks.webContentsSend.mockReset()
+  const webContents = Object.assign(new EventEmitter(), { send: mocks.webContentsSend })
+  mocks.mainWindow = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents
+  })
 })
 
 afterEach(() => {
@@ -105,22 +158,329 @@ describe('grantTunPermissions', () => {
     expect(mocks.execFile.mock.calls[0][0]).toBe('osascript')
   })
 
-  it('still runs pkexec on Linux when the core is setuid but not owned by root', async () => {
+  it('installs the systemd helper via single elevation on Linux for root-owned bundled cores and skips when already ready', async () => {
     setPlatform('linux')
-    mocks.stat.mockResolvedValue({ mode: 0o104755, uid: 1000 })
-    const { grantTunPermissions } = await import('./permissions')
+    mocks.existsSync.mockImplementation(
+      (p: string) => p === '/run/systemd/system' || p === '/usr/bin/pkexec'
+    )
+    mocks.lstat.mockImplementation(async (p: string) => ({
+      isFile: () => p === HELPER_PATH || p === `${CORE_DIR}/mihomo`,
+      isDirectory: () => p !== HELPER_PATH && p !== `${CORE_DIR}/mihomo`,
+      isSymbolicLink: () => false,
+      uid: 0,
+      mode: p === HELPER_PATH || p === `${CORE_DIR}/mihomo` ? 0o100755 : 0o040755
+    }))
+    mocks.helperIsReady.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    mocks.execFile.mockImplementation((_file, _args, _opts, cb) => {
+      const done = typeof _opts === 'function' ? _opts : cb
+      done(null, { stdout: '', stderr: '' })
+    })
 
+    const { grantTunPermissions } = await import('./permissions')
     await grantTunPermissions()
-    expect(mocks.execFile.mock.calls.map((call) => call[0])).toEqual(['pkexec', 'pkexec'])
-  })
 
-  it('skips pkexec on Linux when the core is already setuid root', async () => {
-    setPlatform('linux')
-    mocks.stat.mockResolvedValue({ mode: 0o104755, uid: 0 })
-    const { grantTunPermissions } = await import('./permissions')
+    expect(mocks.execFile).toHaveBeenCalledTimes(1)
+    expect(mocks.execFile.mock.calls[0][0]).toBe('/usr/bin/pkexec')
+    expect(mocks.execFile.mock.calls[0][1]).toEqual([HELPER_PATH, 'install'])
 
+    // Subsequent call when helper is already ready performs zero elevation calls
+    mocks.execFile.mockClear()
+    mocks.helperIsReady.mockResolvedValue(true)
     await grantTunPermissions()
     expect(mocks.execFile).not.toHaveBeenCalled()
+  })
+
+  it('authorizes mihomo-specific on root-installed packages and stages helper + cores into /var/lib/clash-party for dev and user-owned installs', async () => {
+    setPlatform('linux')
+    mocks.getAppConfig.mockResolvedValue({ core: 'mihomo-specific' })
+    const specificPath = `${SPECIFIC_CORE_DIR}/mihomo-specific`
+    const blessedHelperPath = '/var/lib/clash-party/clash-party-helper'
+    const blessedSpecificPath = '/var/lib/clash-party/cores/mihomo-specific'
+
+    // 1. System package install (helper is root-owned secure) -> zero-copy helper + CoW-staged mihomo-specific
+    let blessedSpecificPayload: Buffer | null = null
+    let blessedIno = 100
+    mocks.existsSync.mockImplementation(
+      (p: string) => p === '/run/systemd/system' || p === '/usr/bin/pkexec' || p === specificPath
+    )
+    mocks.lstat.mockImplementation(async (p: string) => {
+      if (p === blessedSpecificPath) {
+        if (!blessedSpecificPayload) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        return {
+          isFile: () => true,
+          isDirectory: () => false,
+          isSymbolicLink: () => false,
+          uid: 0,
+          mode: 0o100755,
+          size: blessedSpecificPayload.length,
+          ino: blessedIno,
+          mtimeMs: 1000 + blessedIno
+        }
+      }
+      if (p === specificPath) {
+        return {
+          isFile: () => true,
+          isDirectory: () => false,
+          isSymbolicLink: () => false,
+          uid: 1000,
+          mode: 0o100755,
+          size: 16,
+          ino: 202,
+          mtimeMs: 2000
+        }
+      }
+      return {
+        isFile: () => p === HELPER_PATH,
+        isDirectory: () => p !== HELPER_PATH,
+        isSymbolicLink: () => false,
+        uid: 0,
+        mode: p === HELPER_PATH ? 0o100755 : 0o040755
+      }
+    })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === specificPath) return Buffer.from('mihomo-v1.19.26!')
+      if (p === blessedSpecificPath && blessedSpecificPayload) return blessedSpecificPayload
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    })
+
+    // First-time install with mihomo-specific selected: single Polkit prompt runs `install --core mihomo-specific=...`
+    mocks.helperIsReady.mockResolvedValue(false)
+    mocks.execFile.mockImplementation((_file, args: string[], _opts, cb) => {
+      const done = typeof _opts === 'function' ? _opts : cb
+      if (args.includes('install') && args.includes('--core')) {
+        blessedSpecificPayload = Buffer.from('mihomo-v1.19.26!')
+        blessedIno++
+        mocks.helperIsReady.mockImplementation(
+          async (expected?: string) => expected === HELPER_PATH
+        )
+      } else if (args.includes('authorize-core')) {
+        blessedSpecificPayload = Buffer.from('mihomo-v1.19.27!')
+        blessedIno++
+      }
+      done(null, { stdout: '', stderr: '' })
+    })
+
+    const {
+      checkMihomoCorePermissions,
+      getTunElevationStatus,
+      grantTunPermissions,
+      syncUpgradedBlessedCore,
+      uninstallTunService
+    } = await import('./permissions')
+    await expect(checkMihomoCorePermissions()).resolves.toBe(false)
+    await expect(getTunElevationStatus()).resolves.toMatchObject({
+      mode: 'service',
+      authorized: false,
+      serviceReady: false
+    })
+    await grantTunPermissions()
+    expect(mocks.execFile).toHaveBeenCalledTimes(1)
+    expect(mocks.execFile.mock.calls[0][1]).toEqual([
+      HELPER_PATH,
+      'install',
+      '--core',
+      'mihomo-specific',
+      specificPath
+    ])
+    await expect(checkMihomoCorePermissions()).resolves.toBe(true)
+    await expect(getTunElevationStatus()).resolves.toMatchObject({
+      mode: 'service',
+      authorized: true,
+      serviceReady: true
+    })
+
+    // Downloading a new specific version while helper is already ready runs `authorize-core`
+    mocks.execFile.mockClear()
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === specificPath) return Buffer.from('mihomo-v1.19.27!')
+      if (p === blessedSpecificPath && blessedSpecificPayload) return blessedSpecificPayload
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    })
+    const prevLstat = mocks.lstat.getMockImplementation()
+    mocks.lstat.mockImplementation(async (p: string) => {
+      if (p === specificPath) {
+        return {
+          isFile: () => true,
+          isDirectory: () => false,
+          isSymbolicLink: () => false,
+          uid: 1000,
+          mode: 0o100755,
+          size: 16,
+          ino: 203,
+          mtimeMs: 3000
+        }
+      }
+      if (!prevLstat) throw new Error('missing prevLstat')
+      return prevLstat(p)
+    })
+    await expect(checkMihomoCorePermissions()).resolves.toBe(false)
+    await expect(getTunElevationStatus()).resolves.toMatchObject({
+      mode: 'service',
+      authorized: false,
+      serviceReady: true
+    })
+    await grantTunPermissions()
+    expect(mocks.execFile).toHaveBeenCalledTimes(1)
+    expect(mocks.execFile.mock.calls[0][1]).toEqual([
+      HELPER_PATH,
+      'authorize-core',
+      'mihomo-specific',
+      specificPath
+    ])
+    await expect(checkMihomoCorePermissions()).resolves.toBe(true)
+
+    // 2. Unprivileged dev / user-directory install (helper & core owned by uid):
+    // stages helper + selected core via CoW, syncs self-upgrades back, and uninstalls via root-owned staged helper!
+    mocks.execFile.mockClear()
+    mocks.helperIsReady.mockReset().mockResolvedValue(false)
+    mocks.getAppConfig.mockResolvedValue({ core: 'mihomo' })
+
+    const currentUid = process.getuid?.() ?? 1000
+    const userStablePath = `${CORE_DIR}/mihomo`
+    const blessedStablePath = '/var/lib/clash-party/cores/mihomo'
+    const elfHelper = Buffer.from('\x7fELF-dev-helper-v1')
+    let elfStable = Buffer.from('\x7fELF-dev-stable-v1')
+    const stagedFiles = new Map<string, { payload: Buffer; ino: number }>()
+    let nextIno = 500
+
+    mocks.existsSync.mockImplementation(
+      (p: string) =>
+        p === '/run/systemd/system' ||
+        p === '/usr/bin/pkexec' ||
+        p === HELPER_PATH ||
+        p === userStablePath
+    )
+    mocks.lstat.mockImplementation(async (p: string) => {
+      const staged = stagedFiles.get(p)
+      if (staged) {
+        return {
+          isFile: () => true,
+          isDirectory: () => false,
+          isSymbolicLink: () => false,
+          uid: 0,
+          mode: 0o100755,
+          size: staged.payload.length,
+          ino: staged.ino,
+          mtimeMs: 5000 + staged.ino
+        }
+      }
+      if (p === blessedHelperPath || p === blessedStablePath || p === blessedSpecificPath) {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      }
+      if (p.startsWith('/var') || p === '/') {
+        return {
+          isFile: () => false,
+          isDirectory: () => true,
+          isSymbolicLink: () => false,
+          uid: 0,
+          mode: 0o040755
+        }
+      }
+      if (p === HELPER_PATH || p === userStablePath) {
+        const buf = p === HELPER_PATH ? elfHelper : elfStable
+        return {
+          isFile: () => true,
+          isDirectory: () => false,
+          isSymbolicLink: () => false,
+          uid: currentUid,
+          mode: 0o100755,
+          size: buf.length,
+          ino: 400 + buf.length,
+          mtimeMs: 4000 + buf.length
+        }
+      }
+      return {
+        isFile: () => false,
+        isDirectory: () => true,
+        isSymbolicLink: () => false,
+        uid: currentUid,
+        mode: 0o040755
+      }
+    })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      const staged = stagedFiles.get(p)
+      if (staged) return staged.payload
+      if (p === HELPER_PATH) return elfHelper
+      if (p === userStablePath) return elfStable
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    })
+
+    // Before install: status is Not Ready without waking helper socket
+    expect(await getTunElevationStatus()).toMatchObject({
+      mode: 'service',
+      authorized: false,
+      serviceReady: false
+    })
+    expect(mocks.helperIsReady).not.toHaveBeenCalled()
+
+    mocks.execFile.mockImplementation((_file, args: string[], _opts, cb) => {
+      const done = typeof _opts === 'function' ? _opts : cb
+      if (args[0] === HELPER_PATH && args[1] === 'install') {
+        stagedFiles.set(blessedHelperPath, { payload: elfHelper, ino: ++nextIno })
+        stagedFiles.set(blessedStablePath, { payload: elfStable, ino: ++nextIno })
+        mocks.helperIsReady.mockImplementation(
+          async (expected?: string) => expected === blessedHelperPath
+        )
+      } else if (args[0] === blessedHelperPath && args[1] === 'authorize-core') {
+        stagedFiles.set(blessedStablePath, { payload: elfStable, ino: ++nextIno })
+      } else if (args[0] === blessedHelperPath && args[1] === 'uninstall') {
+        stagedFiles.clear()
+        mocks.helperIsReady.mockResolvedValue(false)
+      }
+      done(null, { stdout: '', stderr: '' })
+    })
+
+    await grantTunPermissions()
+    expect(mocks.execFile).toHaveBeenCalledTimes(1)
+    expect(mocks.execFile.mock.calls[0][1]).toEqual([
+      HELPER_PATH,
+      'install',
+      '--core',
+      'mihomo',
+      userStablePath
+    ])
+    await expect(getTunElevationStatus()).resolves.toMatchObject({
+      mode: 'service',
+      authorized: true,
+      serviceReady: true
+    })
+
+    // Updating mihomo binary in dev tree triggers `authorize-core` via root-owned staged helper
+    mocks.execFile.mockClear()
+    elfStable = Buffer.from('\x7fELF-dev-stable-v2-updated')
+    await expect(getTunElevationStatus()).resolves.toMatchObject({
+      mode: 'service',
+      authorized: false,
+      serviceReady: true
+    })
+    await grantTunPermissions()
+    expect(mocks.execFile.mock.calls[0][1]).toEqual([
+      blessedHelperPath,
+      'authorize-core',
+      'mihomo',
+      userStablePath
+    ])
+    await expect(checkMihomoCorePermissions()).resolves.toBe(true)
+
+    // Concurrent POST /upgrade + coreWatcher triggers serialize and copy only once with COPYFILE_EXCL
+    const selfUpgraded = Buffer.from('\x7fELF-dev-stable-v3-self-upgraded')
+    stagedFiles.set(blessedStablePath, { payload: selfUpgraded, ino: ++nextIno })
+    mocks.rename.mockImplementationOnce(async () => {
+      elfStable = selfUpgraded
+    })
+    await Promise.all([syncUpgradedBlessedCore(), syncUpgradedBlessedCore()])
+    expect(mocks.copyFile).toHaveBeenCalledTimes(1)
+    expect(mocks.copyFile).toHaveBeenCalledWith(
+      blessedStablePath,
+      `${userStablePath}.upgrade-${process.pid}-1`,
+      1
+    )
+    await expect(checkMihomoCorePermissions()).resolves.toBe(true)
+
+    // Uninstall executes the root-owned staged helper, never the user-writable path
+    mocks.execFile.mockClear()
+    await uninstallTunService()
+    expect(mocks.execFile.mock.calls[0][1]).toEqual([blessedHelperPath, 'uninstall'])
   })
 })
 
@@ -463,5 +823,140 @@ describe('checkHighPrivilegeCore on Windows', () => {
         mocks.execFile.mockClear()
       }
     })
+  })
+})
+
+describe('LinuxElevation helpers and fallback chain', () => {
+  it('aborts on pkexec exit 126 (user cancel) and falls back to sudo -S password prompt on exit 127', async () => {
+    mocks.existsSync.mockImplementation(
+      (p: string) => p === '/usr/bin/pkexec' || p === '/usr/bin/sudo'
+    )
+    const { ElevationCancelledError, runElevatedLinuxCommand, setSudoPasswordPromptHandler } =
+      await import('./linuxElevation')
+
+    // 1. pkexec exit 126 -> ElevationCancelledError without calling sudo
+    mocks.execFile.mockImplementation((_file, _args, _opts, cb) => {
+      cb(Object.assign(new Error('dismissed'), { code: 126 }))
+    })
+    await expect(runElevatedLinuxCommand('/bin/true', [])).rejects.toBeInstanceOf(
+      ElevationCancelledError
+    )
+    expect(mocks.execFile).toHaveBeenCalledTimes(1)
+
+    // 2. pkexec exit 127 (no polkit agent) -> sudo -n fails -> sudo -n true fails -> prompts & runs sudo -S
+    mocks.execFile.mockImplementation((file: string, args: string[], _opts, cb) => {
+      if (file.endsWith('pkexec')) {
+        cb(Object.assign(new Error('no agent'), { code: 127 }))
+        return
+      }
+      if (file.endsWith('sudo') && args[0] === '-n') {
+        cb(Object.assign(new Error('a password is required'), { code: 1 }))
+        return
+      }
+      cb(new Error(`unexpected: ${file}`))
+    })
+
+    let writtenStdin = ''
+    mocks.spawn.mockImplementation(() => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdin: EventEmitter & { write: (s: string) => void; end: () => void }
+        stderr: EventEmitter
+        kill: () => void
+      }
+      proc.stdin = Object.assign(new EventEmitter(), {
+        write: (s: string) => {
+          writtenStdin += s
+        },
+        end: () => {
+          setImmediate(() => proc.emit('close', 0))
+        }
+      })
+      proc.stderr = new EventEmitter()
+      proc.kill = vi.fn()
+      return proc
+    })
+
+    setSudoPasswordPromptHandler(async ({ command }) => {
+      expect(command).toBe(`${HELPER_PATH} install`)
+      return 's3cr3t'
+    })
+
+    try {
+      await runElevatedLinuxCommand(HELPER_PATH, ['install'])
+      expect(mocks.spawn).toHaveBeenCalledWith(
+        '/usr/bin/sudo',
+        ['-S', '-p', '', '--', HELPER_PATH, 'install'],
+        expect.any(Object)
+      )
+      expect(writtenStdin).toBe('s3cr3t\n')
+    } finally {
+      setSudoPasswordPromptHandler(null)
+    }
+  })
+
+  it('refuses uninstallTunService when no root-owned helper exists and reports unsupported on non-systemd Linux', async () => {
+    setPlatform('linux')
+    const { getTunElevationStatus, grantTunPermissions, uninstallTunService } =
+      await import('./permissions')
+
+    // Non-root helper binary without a root-blessed staged helper must never be executed as root on uninstall
+    mocks.lstat.mockResolvedValue({
+      isFile: () => true,
+      isDirectory: () => false,
+      isSymbolicLink: () => false,
+      uid: 1000,
+      mode: 0o100755
+    })
+    await expect(uninstallTunService()).rejects.toThrow('untrusted helper binary')
+    expect(mocks.execFile).not.toHaveBeenCalled()
+
+    // Non-systemd Linux reports mode: 'unsupported' without waking helper
+    mocks.existsSync.mockReturnValue(false)
+    const status = await getTunElevationStatus()
+    expect(status).toMatchObject({
+      mode: 'unsupported',
+      authorized: false,
+      serviceReady: false
+    })
+    expect(mocks.helperIsReady).not.toHaveBeenCalled()
+    await expect(grantTunPermissions()).rejects.toThrow('tun.error.linuxSystemdRequired')
+  })
+
+  it('recreates mainWindow in tray-only mode for default sudo prompt and cancels immediately on window close', async () => {
+    mocks.existsSync.mockImplementation((p: string) => p === '/usr/bin/sudo')
+    mocks.execFile.mockImplementation((file: string, _args, _opts, cb) => {
+      if (file === 'pkexec') {
+        cb(Object.assign(new Error('not found'), { code: 'ENOENT' }))
+        return
+      }
+      cb(Object.assign(new Error('password required'), { code: 1 }))
+    })
+
+    // Simulate tray-only mode where mainWindow was destroyed
+    mocks.mainWindow = null
+    let freshWin!: EventEmitter & {
+      isDestroyed: () => boolean
+      webContents: EventEmitter & { send: ReturnType<typeof vi.fn> }
+    }
+    mocks.createWindow.mockImplementation(async () => {
+      const webContents = Object.assign(new EventEmitter(), {
+        send: vi.fn(() => {
+          // User closes the window while prompt is displayed -> must settle immediately without 65s hang
+          setImmediate(() => freshWin.emit('closed'))
+        })
+      })
+      freshWin = Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+        webContents
+      })
+      mocks.mainWindow = freshWin
+    })
+
+    const { ElevationCancelledError, runElevatedLinuxCommand } = await import('./linuxElevation')
+    await expect(runElevatedLinuxCommand(HELPER_PATH, ['install'])).rejects.toBeInstanceOf(
+      ElevationCancelledError
+    )
+    expect(mocks.createWindow).toHaveBeenCalledTimes(1)
+    expect(mocks.showMainWindow).toHaveBeenCalledTimes(1)
   })
 })

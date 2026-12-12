@@ -125,6 +125,10 @@ export function mihomoCoreDir(): string {
   return path.join(resourcesDir(), 'sidecar')
 }
 
+export function linuxHelperPath(): string {
+  return path.join(resourcesDir(), 'helper', 'clash-party-helper')
+}
+
 // 用户另行下载的「指定版本」内核。随应用打包的 sidecar 目录在 macOS/Linux 上归 root 所有
 // （/Applications/*.app 里 root 也改不了），装在 Program Files 时 Windows 普通用户也写不进去（#1269）。
 // 放在数据目录里，应用更新时也不会被删掉

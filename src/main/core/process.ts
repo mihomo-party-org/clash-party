@@ -4,7 +4,7 @@ import { readdir, rm } from 'fs/promises'
 import { existsSync } from 'fs'
 import path from 'path'
 import { managerLogger } from '../utils/logger'
-import { mihomoCoreDir } from '../utils/dirs'
+import { mihomoCoreDir, specificCoreDir } from '../utils/dirs'
 import { getAxios } from './mihomoApi'
 
 const execFilePromise = promisify(execFile)
@@ -12,7 +12,12 @@ const execFilePromise = promisify(execFile)
 // 常量
 const CORE_READY_MAX_RETRIES = 30
 const CORE_READY_RETRY_INTERVAL_MS = 100
-const windowsCoreExecutables = ['mihomo.exe', 'mihomo-alpha.exe', 'mihomo-smart.exe']
+const windowsCoreExecutables = [
+  'mihomo.exe',
+  'mihomo-alpha.exe',
+  'mihomo-smart.exe',
+  'mihomo-specific.exe'
+]
 
 export async function cleanupSocketFile(): Promise<void> {
   if (process.platform === 'win32') {
@@ -103,7 +108,9 @@ async function findWindowsCorePids(timeout: number): Promise<number[]> {
   }
 
   const corePaths = windowsCoreExecutables.map((name) =>
-    path.win32.resolve(mihomoCoreDir(), name).toLowerCase()
+    path.win32
+      .resolve(name === 'mihomo-specific.exe' ? specificCoreDir() : mihomoCoreDir(), name)
+      .toLowerCase()
   )
   const pids: number[] = []
   for (const proc of Array.isArray(parsed) ? parsed : [parsed]) {

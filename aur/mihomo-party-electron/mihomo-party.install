@@ -12,3 +12,33 @@ post_install() {
     note "Custom flags should be put directly in: ~/.config/mihomo-party-flags.conf"
     note "The launcher is called: 'mihomo-party'"
 }
+
+post_upgrade() {
+    if command -v systemctl >/dev/null 2>&1 && [ -f /etc/systemd/system/clash-party-helper.service ] && [ -x /opt/clash-party/resources/helper/clash-party-helper ]; then
+        if grep -Fq '/opt/clash-party/' /etc/systemd/system/clash-party-helper.service 2>/dev/null; then
+            /opt/clash-party/resources/helper/clash-party-helper refresh-unit 2>/dev/null || true
+        fi
+    fi
+}
+
+post_remove() {
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now clash-party-helper.socket clash-party-helper.service 2>/dev/null || true
+    fi
+    rm -f /etc/systemd/system/clash-party-helper.socket \
+          /etc/systemd/system/clash-party-helper.service
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload 2>/dev/null || true
+        systemctl reset-failed clash-party-helper.socket clash-party-helper.service 2>/dev/null || true
+    fi
+    for d in /run/clash-party/core-*; do
+        [ -d "$d" ] && [ ! -L "$d" ] && rm -f "$d"/mihomo-*.sock
+    done
+    rm -f /run/clash-party/helper.sock \
+          /var/lib/clash-party/clash-party-helper \
+          /var/lib/clash-party/cores/mihomo*
+    rmdir /run/clash-party/core-* 2>/dev/null || true
+    rmdir /run/clash-party 2>/dev/null || true
+    rmdir /var/lib/clash-party/cores 2>/dev/null || true
+    rmdir /var/lib/clash-party 2>/dev/null || true
+}
