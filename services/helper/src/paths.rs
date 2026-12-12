@@ -217,7 +217,7 @@ fn cstring_path(path: &Path) -> io::Result<CString> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains interior NUL"))
 }
 
-fn open_nofollow(
+pub(crate) fn open_nofollow(
     path: &Path,
     flags: libc::c_int,
     mode: libc::mode_t,
@@ -256,7 +256,7 @@ fn openat_nofollow(
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn fstat_fd(fd: RawFd) -> io::Result<libc::stat> {
+pub(crate) fn fstat_fd(fd: RawFd) -> io::Result<libc::stat> {
     let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
     let rc = unsafe { libc::fstat(fd, st.as_mut_ptr()) };
     if rc < 0 {
@@ -352,9 +352,9 @@ where
     Ok(())
 }
 
-struct TempPathGuard {
-    path: PathBuf,
-    armed: bool,
+pub(crate) struct TempPathGuard {
+    pub path: PathBuf,
+    pub armed: bool,
 }
 
 impl Drop for TempPathGuard {
