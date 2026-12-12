@@ -62,8 +62,14 @@ it('resolves quoted env launchers, symlinks, localized names and inherited SVG i
     'opt/browser/google-chrome',
     '#!/bin/sh\nexec -a "$0" "$HERE/chrome" "$@"\n'
   )
-  fs.mkdirSync(path.join(root, 'bin'))
-  fs.symlinkSync(launcher, path.join(root, 'bin/google-chrome'))
+  const bin = path.join(root, 'bin')
+  if (platform.value === 'win32') {
+    // Directory junctions exercise realpath without requiring Windows symlink privileges.
+    fs.symlinkSync(path.dirname(launcher), bin, 'junction')
+  } else {
+    fs.mkdirSync(bin)
+    fs.symlinkSync(launcher, path.join(bin, 'google-chrome'))
+  }
   fs.chmodSync(launcher, 0o755)
   desktop(
     'browser',
@@ -144,7 +150,8 @@ it('distinguishes shared helper connections by socket owner and parent cgroup', 
   const procRoot = path.join(root, 'proc')
   desktop('org.example.One', 'Name=One\nExec=/opt/one')
   desktop('org.example.Two', 'Name=Two\nExec=/opt/two')
-  desktop('image', `Name=AppImage\nExec=${root}/Example.AppImage`)
+  const appImage = path.join(root, 'Example App.AppImage')
+  desktop('image', `Name=AppImage\nExec="${appImage}"`)
   desktop(
     'flatpak-export',
     'Name=Flatpak\nX-Flatpak=org.example.Sandbox\nExec=flatpak run org.example.Sandbox'
@@ -191,7 +198,7 @@ it('distinguishes shared helper connections by socket owner and parent cgroup', 
   ])
   expect(results.map((info) => info.name)).toEqual(['One', 'Two'])
   write('proc/100/cgroup', '')
-  write('proc/100/environ', `APPIMAGE=${root}/Example.AppImage\0`)
+  write('proc/100/environ', `APPIMAGE=${appImage}\0`)
   expect((await getLinuxAppInfo(metadata)).name).toBe('AppImage')
   write('proc/100/environ', '')
   procLink('/app/bin/sandbox', 'proc/100/exe')
