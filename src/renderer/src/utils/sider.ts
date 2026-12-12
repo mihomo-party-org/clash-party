@@ -2,6 +2,16 @@ import { DEFAULT_SIDER_ORDER } from '../../../shared/appConfig'
 
 export const SIDER_CARD_KEYS: SiderCardKey[] = DEFAULT_SIDER_ORDER
 
+export const localOnlyCards = new Set<SiderCardKey>([
+  'tun',
+  'dns',
+  'sniff',
+  'override',
+  'substore',
+  'usage',
+  'network'
+])
+
 export const SIDER_CARD_ROUTES: Record<SiderCardKey, string> = {
   sysproxy: '/sysproxy',
   tun: '/tun',

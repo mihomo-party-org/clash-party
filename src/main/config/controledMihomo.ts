@@ -43,6 +43,10 @@ function cloneDefaultControledMihomoConfig(): Partial<IMihomoConfig> {
 
 export async function getControledMihomoConfig(force = false): Promise<Partial<IMihomoConfig>> {
   if (isRemoteCoreEnabled()) return { mode: await mihomoRemoteMode() }
+  return getLocalMihomoConfig(force)
+}
+
+export async function getLocalMihomoConfig(force = false): Promise<Partial<IMihomoConfig>> {
   if (force || !controledMihomoConfig) {
     if (existsSync(controledMihomoConfigPath())) {
       const data = await readFile(controledMihomoConfigPath(), 'utf-8')

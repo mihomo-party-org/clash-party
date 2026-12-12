@@ -1,7 +1,7 @@
-import React, { ReactNode, useCallback } from 'react'
+import React, { ReactNode, useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { showError } from '@renderer/utils/error-display'
-import { getAppConfig, patchAppConfig as patch } from '@renderer/utils/ipc'
+import { getAppConfig, patchAppConfig as patch, switchCore } from '@renderer/utils/ipc'
 import { createConfigContext } from './create-config-context'
 
 const { Provider, useConfig } = createConfigContext<IAppConfig>({
@@ -14,6 +14,8 @@ interface AppConfigContextType {
   appConfig: IAppConfig | undefined
   mutateAppConfig: () => void
   patchAppConfig: (value: Partial<IAppConfig>) => Promise<void>
+  switchingCore: boolean
+  selectCore: (next: IRemoteCoreSettings) => Promise<void>
 }
 
 export const AppConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -27,6 +29,23 @@ export const AppConfigProvider: React.FC<{ children: ReactNode }> = ({ children 
 const AppConfigContextWrapper: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { config, mutate } = useConfig()
   const { t } = useTranslation()
+  const [switchingCore, setSwitchingCore] = useState(false)
+
+  const selectCore = useCallback(
+    async (next: IRemoteCoreSettings): Promise<void> => {
+      setSwitchingCore(true)
+      try {
+        await switchCore(next)
+        // Discard the previous target's SWR, connection history and log caches together.
+        window.location.reload()
+      } catch (error) {
+        setSwitchingCore(false)
+        await mutate()
+        await showError(error, t('remoteCore.switchFailed'))
+      }
+    },
+    [mutate, t]
+  )
 
   const patchAppConfig = useCallback(
     async (value: Partial<IAppConfig>): Promise<void> => {
@@ -43,7 +62,13 @@ const AppConfigContextWrapper: React.FC<{ children: ReactNode }> = ({ children }
 
   return (
     <AppConfigContext.Provider
-      value={{ appConfig: config, mutateAppConfig: mutate, patchAppConfig }}
+      value={{
+        appConfig: config,
+        mutateAppConfig: mutate,
+        patchAppConfig,
+        switchingCore,
+        selectCore
+      }}
     >
       {children}
     </AppConfigContext.Provider>

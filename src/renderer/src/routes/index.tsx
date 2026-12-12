@@ -1,6 +1,7 @@
 import { Navigate } from 'react-router-dom'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { getSiderCardRoute } from '@renderer/utils/sider'
+import { getSiderCardRoute, localOnlyCards, SIDER_CARD_ROUTES } from '@renderer/utils/sider'
+import { lazy } from 'react'
 import {
   Connections,
   DNS,
@@ -21,6 +22,23 @@ import {
 } from './route-pages'
 
 export { useDeferredRoutePreload } from './route-pages'
+
+const RemoteProviders = lazy(() => import('@renderer/pages/remote-providers'))
+
+export function useTargetRoutes(): typeof routes {
+  const { appConfig } = useAppConfig()
+  if (!appConfig?.remoteCore?.enabled) return routes
+  return routes.map((route) => {
+    if (route.path === '/profiles' || route.path === '/resources') {
+      return { ...route, element: <RemoteProviders rules={route.path === '/resources'} /> }
+    }
+    if (route.path === '/mihomo') return { ...route, element: <Navigate to="/settings" replace /> }
+    if ([...localOnlyCards].some((key) => route.path === SIDER_CARD_ROUTES[key])) {
+      return { ...route, element: <Navigate to="/proxies" replace /> }
+    }
+    return route
+  })
+}
 
 const HomeRedirect: React.FC = () => {
   const { appConfig } = useAppConfig()

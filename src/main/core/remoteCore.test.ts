@@ -41,13 +41,22 @@ describe('remote Mihomo', () => {
 
       await client.put('/proxies/Selector', { name: 'JP' })
       await client.patch('/configs', { mode: 'global' })
+      await client.put('/providers/proxies/Example%20Feed')
+      await client.put('/providers/rules/Example')
+      await client.delete('/connections/abc')
+      await expect(client.put('/providers/proxies/Example', { url: 'file' })).rejects.toThrow()
+      await expect(client.put('/providers/proxies/Example/other')).rejects.toThrow()
+      await expect(client.put('/configs', { path: '/local/config.yaml' })).rejects.toThrow()
       await expect(client.patch('/configs', { tun: { enable: true } })).rejects.toThrow()
       await expect(client.delete('/connections')).rejects.toThrow()
       await expect(client.post('/restart')).rejects.toThrow()
 
       expect(requests).toEqual([
         'PUT /proxies/Selector Bearer test-secret {"name":"JP"}',
-        'PATCH /configs Bearer test-secret {"mode":"global"}'
+        'PATCH /configs Bearer test-secret {"mode":"global"}',
+        'PUT /providers/proxies/Example%20Feed Bearer test-secret ',
+        'PUT /providers/rules/Example Bearer test-secret ',
+        'DELETE /connections/abc Bearer test-secret '
       ])
     } finally {
       server.close()

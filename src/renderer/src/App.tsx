@@ -2,9 +2,10 @@ import { useTheme } from 'next-themes'
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { NavigateFunction, useLocation, useNavigate, useRoutes } from 'react-router-dom'
 import OutboundModeSwitcher from '@renderer/components/sider/outbound-mode-switcher'
+import CoreSwitcher from '@renderer/components/sider/core-switcher'
 import { Button, Divider } from '@heroui/react'
 import { IoSettings } from 'react-icons/io5'
-import routes, { useDeferredRoutePreload } from '@renderer/routes'
+import { useTargetRoutes, useDeferredRoutePreload } from '@renderer/routes'
 import UpdaterButton from '@renderer/components/updater/updater-button'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { applyTheme, setNativeTheme, setTitleBarOverlay } from '@renderer/utils/ipc'
@@ -47,7 +48,7 @@ const FirstContentReady: React.FC = () => {
 
 const App: React.FC = () => {
   const { t, ready } = useTranslation()
-  const { appConfig, patchAppConfig } = useAppConfig()
+  const { appConfig, patchAppConfig, switchingCore } = useAppConfig()
   const hasAppConfig = Boolean(appConfig)
   const {
     enableTrafficLogger = DEFAULT_ENABLE_TRAFFIC_LOGGER,
@@ -59,7 +60,7 @@ const App: React.FC = () => {
     lastSelectedSiderCard = 'proxy',
     rememberSelectedSiderCard = false
   } = appConfig || {}
-  useTrafficLogger(enableTrafficLogger)
+  useTrafficLogger(enableTrafficLogger && !appConfig?.remoteCore?.enabled)
   useDnsOverrideAutoDisabledNotice()
   const narrowWidth = platform === 'darwin' ? 70 : 60
   const [siderWidthValue, setSiderWidthValue] = useState(siderWidth)
@@ -93,7 +94,7 @@ const App: React.FC = () => {
   const { setTheme, systemTheme } = useTheme()
   const navigate: NavigateFunction = useNavigate()
   const location = useLocation()
-  const page = useRoutes(routes)
+  const page = useRoutes(useTargetRoutes())
 
   useEffect(() => {
     const openPluginImport = (): void => {
@@ -156,8 +157,8 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!ready || !hasAppConfig) return
     createTourDriver(t, navigate)
-    startTourIfNeeded()
-  }, [t, ready, navigate, hasAppConfig])
+    if (!appConfig?.remoteCore?.enabled) startTourIfNeeded()
+  }, [t, ready, navigate, hasAppConfig, appConfig?.remoteCore?.enabled])
 
   useEffect(() => {
     setNativeTheme(appTheme)
@@ -192,7 +193,18 @@ const App: React.FC = () => {
       }}
       className={`w-full h-screen flex ${resizing ? 'cursor-ew-resize' : ''}`}
     >
+      {switchingCore && (
+        <div
+          role="status"
+          className="fixed inset-0 z-[1000] grid place-items-center bg-background/70"
+        >
+          <div className="rounded-xl bg-content1 p-4 shadow-medium">
+            {t('remoteCore.switching')}
+          </div>
+        </div>
+      )}
       <div
+        inert={switchingCore}
         style={{ width: siderWidthValue }}
         className="relative z-20 h-full shrink-0"
         onPointerEnter={(event) => {
@@ -236,6 +248,7 @@ const App: React.FC = () => {
                 Clash Party
               </span>
             </div>
+            <CoreSwitcher compact />
             <Suspense fallback={<div className="min-h-0 flex-1" />}>
               <SiderCards iconOnly expanded={siderExpandedOnHover} />
             </Suspense>
@@ -283,6 +296,7 @@ const App: React.FC = () => {
                 </Button>
               </div>
             </div>
+            <CoreSwitcher />
             <div className="mt-2 mx-2">
               <OutboundModeSwitcher />
             </div>
@@ -310,11 +324,12 @@ const App: React.FC = () => {
       />
       <Divider orientation="vertical" />
       <div
+        inert={switchingCore}
         style={{ width: `calc(100% - ${siderWidthValue + 1}px)` }}
         className="main relative z-0 grow h-full overflow-y-auto"
       >
         <Suspense fallback={<div className="h-full w-full bg-content1" />}>
-          {page}
+          {hasAppConfig && page}
           <FirstContentReady />
         </Suspense>
       </div>

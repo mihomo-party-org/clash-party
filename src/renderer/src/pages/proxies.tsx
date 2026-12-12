@@ -181,8 +181,7 @@ const Proxies: React.FC = () => {
   const { mode = 'rule' } = controledMihomoConfig || {}
   const { groups: groupData, mutate, showHidden, setShowHidden } = useGroups()
   const { appConfig, patchAppConfig } = useAppConfig()
-  const { isLocalActive } = useActiveProfile()
-  const localMode = isLocalActive && !appConfig?.remoteCore?.enabled
+  const { isLocalActive: localMode } = useActiveProfile()
   const [editMode, setEditMode] = useState(false)
   const editing = localMode && editMode
   const [editingGroup, setEditingGroup] = useState<string>()
@@ -380,11 +379,17 @@ const Proxies: React.FC = () => {
 
   const onChangeProxy = useCallback(
     async (group: string, proxy: string): Promise<void> => {
-      await mihomoChangeProxy(group, proxy)
-      if (autoCloseConnection && !remoteCore?.enabled) {
-        await mihomoCloseAllConnections(autoCloseConnectionOnlyGroup ? group : undefined)
+      try {
+        await mihomoChangeProxy(group, proxy)
+        if (autoCloseConnection && !remoteCore?.enabled) {
+          await mihomoCloseAllConnections(autoCloseConnectionOnlyGroup ? group : undefined)
+        }
+      } catch (error) {
+        toast.error(String(error))
+      } finally {
+        await mutate()
+        if (remoteCore?.enabled) window.electron.ipcRenderer.send('updateTrayMenu')
       }
-      mutate()
     },
     [autoCloseConnection, autoCloseConnectionOnlyGroup, remoteCore?.enabled, mutate]
   )

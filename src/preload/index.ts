@@ -35,6 +35,7 @@ const validInvokeChannels = [
   // Config
   'getAppConfig',
   'patchAppConfig',
+  'switchCore',
   'importMcpAgent',
   'getControledMihomoConfig',
   'patchControledMihomoConfig',
@@ -209,6 +210,7 @@ const validListenChannels = [
   'proxyProvidersUpdated',
   'ruleProvidersUpdated',
   'core-started',
+  'remoteCoreDisconnected',
   'updateDownloadProgress',
   'pluginConfigUpdated',
   'openPluginFile',

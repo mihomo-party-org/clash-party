@@ -14,7 +14,12 @@ import { generateProfile, getRuntimeConfig } from './factory'
 import { syncControlDnsAfterApply } from './dnsOverrideGuard'
 import { getMihomoIpcPath, hasCoreProcess, restartCore } from './manager'
 import { startProxyProviderWatcher } from './providerWatcher'
-import { createRemoteCoreClient, createRemoteCoreSocket, isRemoteCoreEnabled } from './remoteCore'
+import {
+  createRemoteCoreClient,
+  createRemoteCoreSocket,
+  getRemoteCore,
+  isRemoteCoreEnabled
+} from './remoteCore'
 
 const mihomoApiLogger = createLogger('MihomoApi')
 
@@ -174,6 +179,10 @@ function createMihomoWebSocket(endpoint: string): {
 }
 
 export const getAxios = async (force: boolean = false): Promise<AxiosInstance> => {
+  if (force) {
+    remoteModeRequest = undefined
+    remoteAxios = null
+  }
   if (isRemoteCoreEnabled()) {
     if (!remoteAxios || force) {
       remoteAxios = createRemoteCoreClient()
@@ -556,13 +565,18 @@ const mihomoTraffic = async (): Promise<void> => {
   if (generation === null) return
 
   const { ws, ipcPath, wsUrl } = createMihomoWebSocket('/traffic')
+  const remoteHost = getRemoteCore()?.hostname
 
   mihomoApiLogger.info(`Connecting to ${ipcPath ?? wsUrl} for traffic updates`)
   trafficStream.ws = ws
 
   if (isRemoteCoreEnabled()) {
     ws.onopen = (): void => {
+      if (!isCurrentStream(trafficStream, generation)) return
       mainWindow?.webContents.send('core-started')
+      mainWindow?.webContents.send('controledMihomoConfigUpdated')
+      mainWindow?.webContents.send('rulesUpdated')
+      mainWindow?.webContents.send('proxyProvidersUpdated')
     }
   }
 
@@ -578,7 +592,8 @@ const mihomoTraffic = async (): Promise<void> => {
       mainWindow?.webContents.send('mihomoTraffic', json)
       if (process.platform !== 'linux') {
         tray?.setToolTip(
-          '↑' +
+          (remoteHost ? remoteHost + '\n' : '') +
+            '↑' +
             `${calcTraffic(json.up)}/s`.padStart(9) +
             '\n↓' +
             `${calcTraffic(json.down)}/s`.padStart(9)
@@ -593,6 +608,7 @@ const mihomoTraffic = async (): Promise<void> => {
   ws.onclose = (): void => {
     if (!isCurrentStream(trafficStream, generation)) return
     trafficStream.ws = null
+    if (isRemoteCoreEnabled()) mainWindow?.webContents.send('remoteCoreDisconnected')
     scheduleStreamReconnect(trafficStream, generation, mihomoTraffic)
   }
 

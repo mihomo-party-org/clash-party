@@ -27,7 +27,7 @@ import SubStoreCard from '@renderer/components/sider/substore-card'
 import NetworkCard from '@renderer/components/sider/network-card'
 import UsageCard from '@renderer/components/sider/usage-card'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
-import { mergeSiderOrder, SIDER_CARD_ROUTES } from '@renderer/utils/sider'
+import { localOnlyCards, mergeSiderOrder, SIDER_CARD_ROUTES } from '@renderer/utils/sider'
 import { markInitialContentPartReady } from '@renderer/utils/startup'
 import { DEFAULT_SIDER_ORDER } from '../../../../shared/appConfig'
 
@@ -105,7 +105,10 @@ const SiderCards = (props: Props): React.JSX.Element => {
     return closestCorners(args)
   }
 
-  const visibleCards = appConfig?.remoteCore?.enabled ? order.filter((key) => key !== 'tun') : order
+  if (!appConfig) return <></>
+  const visibleCards = appConfig.remoteCore?.enabled
+    ? order.filter((key) => !localOnlyCards.has(key))
+    : order
   const cards = visibleCards.map((key) => {
     const Component = componentMap[key]
     return <Component key={key} iconOnly={iconOnly} expanded={expanded} />

@@ -111,6 +111,7 @@ export const buildContextMenu = async (): Promise<Menu> => {
 
   const remote = isRemoteCoreEnabled()
   const {
+    remoteCore,
     sysProxy,
     envType = process.platform === 'win32' ? ['powershell'] : ['bash'],
     autoCloseConnection,
@@ -228,6 +229,14 @@ export const buildContextMenu = async (): Promise<Menu> => {
   }
 
   const contextMenu = [
+    {
+      id: 'target',
+      visible: !!remoteCore?.url,
+      enabled: false,
+      label: remote
+        ? `${t('remoteCore.remote')} · ${getRemoteCore()?.hostname}`
+        : t('remoteCore.local')
+    },
     {
       id: 'show',
       accelerator: showWindowShortcut,

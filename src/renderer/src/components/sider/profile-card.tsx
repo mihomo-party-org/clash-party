@@ -14,6 +14,7 @@ import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { TiFolder } from 'react-icons/ti'
 import { useTranslation } from 'react-i18next'
 import { isLocalProfile } from '../../../../shared/local-config'
+import { parseRemoteControllerUrl } from '../../../../shared/remoteCore'
 import SiderItem from './sider-item'
 
 const ConfigViewer = lazy(() => import('./config-viewer'))
@@ -41,6 +42,8 @@ const ProfileCard: React.FC<Props> = (props) => {
   const [showRuntimeConfig, setShowRuntimeConfig] = useState(false)
   const { profileConfig, addProfileItem } = useProfileConfig()
   const { current, items } = profileConfig ?? {}
+  const remote = appConfig?.remoteCore?.enabled
+  const title = t(remote ? 'remoteCore.profiles' : 'sider.cards.profiles')
   const {
     attributes,
     listeners,
@@ -66,7 +69,7 @@ const ProfileCard: React.FC<Props> = (props) => {
     return (
       <SiderItem
         className={profileCardStatus}
-        title={t('sider.cards.profiles')}
+        title={title}
         route="/profiles"
         icon={<TiFolder className="text-[20px]" />}
         expanded={expanded}
@@ -89,7 +92,25 @@ const ProfileCard: React.FC<Props> = (props) => {
           <ConfigViewer onClose={() => setShowRuntimeConfig(false)} />
         </Suspense>
       )}
-      {profileCardStatus === 'col-span-2' ? (
+      {remote ? (
+        <Card
+          fullWidth
+          ref={setNodeRef}
+          {...attributes}
+          {...listeners}
+          className={match ? 'bg-primary text-primary-foreground' : 'hover:bg-primary/30'}
+        >
+          <CardBody className="gap-2">
+            <TiFolder size={22} />
+            <h3 className="text-md font-bold sider-card-title">{title}</h3>
+            {profileCardStatus === 'col-span-2' && (
+              <span className="truncate text-xs opacity-80">
+                {parseRemoteControllerUrl(appConfig.remoteCore?.url ?? '')?.host}
+              </span>
+            )}
+          </CardBody>
+        </Card>
+      ) : profileCardStatus === 'col-span-2' ? (
         <Card
           fullWidth
           ref={setNodeRef}
@@ -248,7 +269,7 @@ const ProfileCard: React.FC<Props> = (props) => {
             <h3
               className={`text-md font-bold sider-card-title ${match ? 'text-primary-foreground' : 'text-foreground'}`}
             >
-              {t('sider.cards.profiles')}
+              {title}
             </h3>
           </CardFooter>
         </Card>

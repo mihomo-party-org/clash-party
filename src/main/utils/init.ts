@@ -8,6 +8,8 @@ import {
   startPacServer,
   startSubStoreBackendServer,
   startSubStoreFrontendServer,
+  stopSubStoreBackendServer,
+  stopSubStoreFrontendServer,
   subStorePort,
   subStoreFrontendPort
 } from '../resolve/server'
@@ -20,7 +22,7 @@ import {
   patchAppConfig,
   patchControledMihomoConfig
 } from '../config'
-import { startSSIDCheck } from '../sys/ssid'
+import { startSSIDCheck, stopSSIDCheck } from '../sys/ssid'
 import { initResumeRecovery } from '../sys/resume'
 import i18next, { resources } from '../../shared/i18n'
 import {
@@ -201,7 +203,7 @@ async function killOldMihomoProcesses(): Promise<void> {
 }
 
 async function initFiles(): Promise<void> {
-  await killOldMihomoProcesses()
+  if (!isRemoteCoreEnabled()) await killOldMihomoProcesses()
 
   const copyFile = async (file: string, targetDirs: string[]): Promise<void> => {
     const sourcePath = path.join(resourcesFilesDir(), file)
@@ -499,6 +501,29 @@ export async function init(): Promise<void> {
 
   await Promise.all(initTasks)
   initDeeplink()
+}
+
+export async function setLocalServicesEnabled(enabled: boolean): Promise<void> {
+  const { initProfileUpdater, stopProfileUpdater } = await import('../core/profileUpdater')
+  const { initWebdavBackupScheduler, stopWebdavBackupScheduler } = await import('../resolve/backup')
+  if (enabled) {
+    await Promise.all([
+      startSSIDCheck(),
+      initProfileUpdater(false),
+      initWebdavBackupScheduler(),
+      startSubStoreServices()
+    ])
+    return
+  }
+  stopSSIDCheck()
+  await subStoreServicesPromise?.catch(() => {})
+  subStoreServicesStarted = false
+  await Promise.all([
+    stopProfileUpdater(),
+    stopWebdavBackupScheduler(),
+    stopSubStoreFrontendServer(),
+    stopSubStoreBackendServer()
+  ])
 }
 
 export async function startSubStoreServices(): Promise<SubStoreServicePorts> {

@@ -287,6 +287,7 @@ interface IRemoteCoreSettings {
   url: string
   proxyPort: number
   secret?: string
+  forwardLocalPort?: boolean
 }
 
 interface IAppConfig {

@@ -3,6 +3,7 @@ import { MdEdit } from 'react-icons/md'
 import React, { useState, useEffect } from 'react'
 import { mihomoRulesDisable } from '@renderer/utils/ipc'
 import { useTranslation } from 'react-i18next'
+import { useAppConfig } from '@renderer/hooks/use-app-config'
 import DeleteResourceButton from '../local/delete-resource-button'
 
 interface RuleItemProps extends IMihomoRulesDetail {
@@ -13,6 +14,7 @@ interface RuleItemProps extends IMihomoRulesDetail {
 
 const RuleItem: React.FC<RuleItemProps> = (props) => {
   const { t } = useTranslation()
+  const remote = useAppConfig().appConfig?.remoteCore?.enabled
   const { type, payload, proxy, index: listIndex, extra, onEdit, onDelete } = props
   const ruleIndex = props.index ?? listIndex
 
@@ -111,12 +113,14 @@ const RuleItem: React.FC<RuleItemProps> = (props) => {
                         {rate.toFixed(1)}%
                       </Chip>
                     </div>
-                    <Switch
-                      size="sm"
-                      isSelected={isEnabled}
-                      onValueChange={handleToggle}
-                      aria-label="Toggle rule"
-                    />
+                    {!remote && (
+                      <Switch
+                        size="sm"
+                        isSelected={isEnabled}
+                        onValueChange={handleToggle}
+                        aria-label="Toggle rule"
+                      />
+                    )}
                   </>
                 )
               })()}
