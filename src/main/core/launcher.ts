@@ -1,4 +1,5 @@
 import { ChildProcess, spawn } from 'child_process'
+import { randomBytes } from 'crypto'
 import { writeFile } from 'fs/promises'
 import os from 'os'
 import path from 'path'
@@ -7,6 +8,12 @@ import { parseAgeSecretKeys } from '../utils/age'
 import { dataDir } from '../utils/dirs'
 import { managerLogger } from '../utils/logger'
 import { controllerCliArgs, type ControllerEndpoint } from './controller'
+import {
+  defaultHelperClient,
+  type HelperClient,
+  type HelperCoreName,
+  type HelperSessionInfo
+} from './helperClient'
 
 export interface CoreLeaseEvents {
   onOutputChunk?: (stream: 'stdout' | 'stderr', chunk: Buffer | string) => void
@@ -16,6 +23,7 @@ export interface CoreLeaseEvents {
 }
 
 export interface CoreStopOptions {
+  force?: boolean
   keepWatchdog?: boolean
   timeoutMs?: number
 }
@@ -242,4 +250,132 @@ export function launchDirectCore(params: DirectCoreLaunchParams): CoreProcessLea
       return true
     }
   }
+}
+
+export interface HelperCoreLaunchParams {
+  coreName: HelperCoreName
+  workDir: string
+  safePath?: string
+  ageSecretKey?: string
+  client?: HelperClient
+}
+
+function createHelperCoreLease(
+  client: HelperClient,
+  sessionId: string,
+  pid: number,
+  controller: ControllerEndpoint,
+  initialAfter = 0
+): CoreProcessLease {
+  let running = true
+  let stopEventStream: (() => void) | null = null
+
+  const closeStream = (): void => {
+    stopEventStream?.()
+    stopEventStream = null
+  }
+
+  return {
+    owner: 'helper',
+    pid,
+    controller,
+    isRunning() {
+      return running
+    },
+    subscribe(events: CoreLeaseEvents): () => void {
+      closeStream()
+      let unsubscribed = false
+      let exitNotified = false
+
+      const notifyExitOnce = (code: number | null, signal: NodeJS.Signals | null): void => {
+        if (exitNotified || unsubscribed) return
+        exitNotified = true
+        events.onExit?.(code, signal)
+      }
+
+      const abortStream = (): void => {
+        abort()
+        if (stopEventStream === unsubscribe) {
+          stopEventStream = null
+        }
+      }
+
+      const abort = client.streamEvents(sessionId, {
+        after: initialAfter,
+        onEvent: (ev) => {
+          if (ev.type === 'stdout') {
+            events.onOutputLine?.('stdout', ev.line ?? '')
+          } else if (ev.type === 'stderr') {
+            events.onOutputLine?.('stderr', ev.line ?? '')
+          } else if (ev.type === 'exit') {
+            running = false
+            abortStream()
+            notifyExitOnce(ev.code ?? null, (ev.signal as NodeJS.Signals | undefined) ?? null)
+          }
+        },
+        onError: (err) => {
+          running = false
+          const wasUnsubscribed = unsubscribed
+          abortStream()
+          if (wasUnsubscribed) return
+          events.onError?.(err)
+          notifyExitOnce(null, null)
+        }
+      })
+      const unsubscribe = (): void => {
+        unsubscribed = true
+        abortStream()
+      }
+      stopEventStream = unsubscribe
+      return unsubscribe
+    },
+    async stop(options: CoreStopOptions = {}): Promise<void> {
+      running = false
+      closeStream()
+      const stopTimeoutMs = Math.max(options.timeoutMs ?? 4500, 4500)
+      try {
+        await client.stop(sessionId, Boolean(options.force), stopTimeoutMs)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code
+        if (code === 'ENOENT' || code === 'ECONNREFUSED') {
+          return
+        }
+        throw error
+      }
+    },
+    async detach(): Promise<boolean> {
+      await client.detach(sessionId)
+      closeStream()
+      running = false
+      return true
+    }
+  }
+}
+
+export async function launchHelperCore(params: HelperCoreLaunchParams): Promise<CoreProcessLease> {
+  const client = params.client ?? defaultHelperClient
+  const sessionId = randomBytes(16).toString('hex')
+  const normalizedAgeKey = parseAgeSecretKeys(params.ageSecretKey).join('\n') || undefined
+  const started = await client.start({
+    sessionId,
+    coreName: params.coreName,
+    workDir: params.workDir,
+    safePath: params.safePath,
+    ageSecretKey: normalizedAgeKey
+  })
+  return createHelperCoreLease(client, started.sessionId, started.pid, started.controller)
+}
+
+export async function attachHelperCore(
+  session: HelperSessionInfo,
+  client: HelperClient = defaultHelperClient
+): Promise<CoreProcessLease> {
+  const attached = await client.attach(session.sessionId)
+  return createHelperCoreLease(
+    client,
+    attached.sessionId,
+    attached.pid,
+    attached.controller,
+    attached.lastSeq ?? 0
+  )
 }
