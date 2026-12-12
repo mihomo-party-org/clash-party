@@ -338,7 +338,6 @@ app
         mainLogger.error('Failed to initialize background services', error)
       })
 
-    let coreStarted = false
     const coreStartPromise = (async (): Promise<void> => {
       if (!(await startupSafetyPromise)) {
         completeCoreInitialization(false)
@@ -350,6 +349,7 @@ app
         const startPromises = await startCoreForStartup()
         if (startPromises.length > 0) {
           startPromises[0].then(async () => {
+            mainWindow?.webContents.send('core-started')
             await Promise.allSettled([
               initProfileUpdater().catch((e) =>
                 mainLogger.warn('Failed to init profile updater', e)
@@ -362,8 +362,9 @@ app
               )
             ])
           })
+        } else {
+          mainWindow?.webContents.send('core-started')
         }
-        coreStarted = true
       } catch (e) {
         safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
       } finally {
@@ -426,10 +427,6 @@ app
     await Promise.all(uiTasks)
     void runtimeInitPromise
     await Promise.all([coreStartPromise, monitorPromise])
-
-    if (coreStarted) {
-      mainWindow?.webContents.send('core-started')
-    }
 
     app.on('activate', () => {
       showMainWindow()

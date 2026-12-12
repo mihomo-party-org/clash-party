@@ -32,8 +32,40 @@ import { evaluateDnsOverrideGuard, type DnsOverrideGuardResult } from './dnsOver
 const factoryLogger = createLogger('Factory')
 const SMART_OVERRIDE_ID = 'smart-core-override'
 
+const BACKGROUND_REGENERATION_DEBOUNCE_MS = 150
+
 let runtimeConfigStr: string = ''
 let runtimeConfig: IMihomoConfig = {} as IMihomoConfig
+let generationTail: Promise<void> = Promise.resolve()
+let backgroundGenerationTimer: NodeJS.Timeout | null = null
+let backgroundGenerationTicket = 0
+
+function enqueueProfileGeneration<T>(task: () => Promise<T>): Promise<T> {
+  const run = generationTail.then(task, task)
+  generationTail = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
+
+function clearBackgroundGenerationTimer(): void {
+  if (backgroundGenerationTimer) {
+    clearTimeout(backgroundGenerationTimer)
+    backgroundGenerationTimer = null
+  }
+}
+
+function enqueueBackgroundGeneration(ticket: number): void {
+  void enqueueProfileGeneration(async () => {
+    if (ticket !== backgroundGenerationTicket) return
+    try {
+      await generateProfileUnlocked()
+    } catch (error) {
+      factoryLogger.warn('Background profile regeneration failed', error)
+    }
+  })
+}
 
 interface GenerateProfileOptions {
   profileId?: string
@@ -163,7 +195,7 @@ function mergeTunRouteExcludeAddress(
   return merged
 }
 
-export async function generateProfile(
+async function generateProfileUnlocked(
   pendingControledMihomoConfig?: Partial<IMihomoConfig>,
   options: GenerateProfileOptions = {}
 ): Promise<GenerateProfileResult> {
@@ -268,14 +300,12 @@ export async function generateProfile(
   const effectiveLogLevel = normalizeCoreLogLevel(profile['log-level'])
   profile['log-level'] = effectiveLogLevel
   const nextRuntimeConfigStr = stringify(profile)
-  const coreProfile = { ...profile }
   const startupLogLevelOverridden =
     options.ensureStartupLogLevel === true && !['info', 'debug'].includes(effectiveLogLevel)
   // 日志解析启动检测需要基础日志；热重载、预览和 Gist 保留用户的实际配置。
-  if (startupLogLevelOverridden) {
-    coreProfile['log-level'] = 'info'
-  }
-  const coreConfigStr = stringify(coreProfile)
+  const coreConfigStr = startupLogLevelOverridden
+    ? stringify({ ...profile, 'log-level': 'info' })
+    : nextRuntimeConfigStr
   if (diffWorkDir && options.outputPath === undefined) {
     await prepareProfileWorkDir(profileId)
   }
@@ -289,6 +319,30 @@ export async function generateProfile(
     runtimeConfigStr = nextRuntimeConfigStr
   }
   return { profileId, dnsGuard, effectiveLogLevel, startupLogLevelOverridden }
+}
+
+export function generateProfile(
+  pendingControledMihomoConfig?: Partial<IMihomoConfig>,
+  options: GenerateProfileOptions = {}
+): Promise<GenerateProfileResult> {
+  if (options.outputPath === undefined && options.updateRuntimeConfig !== false) {
+    backgroundGenerationTicket++
+    clearBackgroundGenerationTimer()
+    return enqueueProfileGeneration(() =>
+      generateProfileUnlocked(pendingControledMihomoConfig, options)
+    )
+  }
+  return generateProfileUnlocked(pendingControledMihomoConfig, options)
+}
+
+export function scheduleProfileRegeneration(): void {
+  const ticket = ++backgroundGenerationTicket
+  clearBackgroundGenerationTimer()
+  backgroundGenerationTimer = setTimeout(() => {
+    backgroundGenerationTimer = null
+    enqueueBackgroundGeneration(ticket)
+  }, BACKGROUND_REGENERATION_DEBOUNCE_MS)
+  backgroundGenerationTimer.unref?.()
 }
 
 async function applyRuleOverride(
@@ -472,6 +526,12 @@ function runOverrideScript(
 }
 
 export async function getRuntimeConfigStr(): Promise<string> {
+  if (backgroundGenerationTimer) {
+    const ticket = backgroundGenerationTicket
+    clearBackgroundGenerationTimer()
+    enqueueBackgroundGeneration(ticket)
+  }
+  await generationTail
   return runtimeConfigStr
 }
 

@@ -2,7 +2,7 @@ import { readFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { controledMihomoConfigPath } from '../utils/dirs'
 import { parse, stringify } from '../utils/yaml'
-import { generateProfile } from '../core/factory'
+import { scheduleProfileRegeneration } from '../core/factory'
 import { patchMihomoConfig, startMihomoLogs } from '../core/mihomoApi'
 import { defaultControledMihomoConfig } from '../utils/template'
 import { deepMerge } from '../utils/merge'
@@ -149,23 +149,27 @@ export async function patchControledMihomoConfig(
       nextConfig.sniffer = cloneDefaultControledMihomoConfig().sniffer
     }
 
-    await generateProfile(nextConfig)
     await atomicWriteFile(controledMihomoConfigPath(), stringify(nextConfig), { encoding: 'utf8' })
     controledMihomoConfig = nextConfig
     if (restoreDnsState) {
       await patchAppConfig({ controlDns: controlDnsBeforePause, controlDnsBeforePause: undefined })
     }
 
-    // 优先对运行中内核进行热更新，避免无意义重启
+    // 优先对运行中内核立刻进行热更新，再将完整运行配置重生成放到后台串行落盘，
+    // 避免订阅解析与 JS 覆写阻塞开关响应；若 patch 触发了重启，prepareCore 已重新生成配置。
+    let restarted = false
     if (!options.skipHotPatch) {
       try {
-        await patchMihomoConfig(nextPatch)
+        restarted = (await patchMihomoConfig(nextPatch)) === true
       } catch (error) {
         controledMihomoLogger.warn(
           'Hot patch /configs failed, changes will apply on next restart',
           error
         )
       }
+    }
+    if (!restarted) {
+      scheduleProfileRegeneration()
     }
 
     // 与核心启停一致：开启时按设置改为公共 DNS，关闭时总是恢复（没有改过时 recoverDNS 什么也不做）
