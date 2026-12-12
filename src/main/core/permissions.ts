@@ -658,6 +658,7 @@ export async function validateTunPermissionsOnStartup(
 
     mainWindow?.webContents.send('controledMihomoConfigUpdated')
     ipcMain.emit('updateTrayMenu')
+    void import('../resolve/tray').then(({ updateTrayIcon }) => updateTrayIcon()).catch(() => {})
 
     managerLogger.info('TUN auto-disabled due to insufficient permissions on startup')
   } else {
