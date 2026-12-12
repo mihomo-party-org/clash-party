@@ -4,6 +4,7 @@ import path from 'path'
 import zlib from 'zlib'
 import { extract } from 'tar'
 import { execSync } from 'child_process'
+import { assertElfMachine, buildLinuxHelper } from './build-helper.mjs'
 
 const cwd = process.cwd()
 const TEMP_DIR = path.join(cwd, 'node_modules/.temp')
@@ -341,33 +342,6 @@ const resolveEnableLoopback = () =>
 const SYSPROXY_RS_URL_PREFIX =
   'https://github.com/mihomo-party-org/sysproxy-rs-opti/releases/latest/download'
 
-// ELF e_machine 编号，用于校验下载的 .node 确为目标架构
-const ELF_MACHINE = {
-  x64: 62, // EM_X86_64
-  ia32: 3, // EM_386
-  arm64: 183 // EM_AARCH64
-}
-
-function assertElfMachine(filePath, targetArch) {
-  const fd = fs.openSync(filePath, 'r')
-  const header = Buffer.alloc(20)
-  try {
-    fs.readSync(fd, header, 0, 20, 0)
-  } finally {
-    fs.closeSync(fd)
-  }
-  if (header.toString('ascii', 0, 4) !== '\x7fELF') {
-    throw new Error(`not a valid ELF file: ${filePath}`)
-  }
-  const machine = header.readUInt16LE(18)
-  const expected = ELF_MACHINE[targetArch]
-  if (expected !== undefined && machine !== expected) {
-    throw new Error(
-      `architecture mismatch for "${filePath}": expected ${targetArch} (ELF machine ${expected}), got ${machine}`
-    )
-  }
-}
-
 function getSysproxyNodeName() {
   // 检测是否为 musl 系统（与 src/native/sysproxy/index.js 保持一致）
   const isMusl = (() => {
@@ -574,6 +548,12 @@ const tasks = [
     func: resolveHelper,
     retry: 5,
     darwinOnly: true
+  },
+  {
+    name: 'linux-helper',
+    func: async () => buildLinuxHelper({ cwd, targetArch: arch }),
+    retry: 1,
+    linuxOnly: true
   }
 ]
 

@@ -5,6 +5,7 @@ directories:
 files:
   - 'out/**/*'
   - 'resources/*.png'
+  - '!services/**'
   - '!**/*.map'
   - '!**/*.{ts,tsx,mts,cts}'
   - '!**/*.{test,spec}.{js,cjs,mjs,jsx}'

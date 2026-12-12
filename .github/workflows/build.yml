@@ -281,17 +281,22 @@ jobs:
         with:
           node-version: 22
           cache: 'pnpm'
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - name: Install Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools musl-tools gcc-aarch64-linux-gnu
       - name: Install Dependencies
         env:
           npm_config_arch: ${{ matrix.arch }}
           npm_config_target_arch: ${{ matrix.arch }}
+          CLASH_PARTY_HELPER_STATIC_MUSL: '1'
         run: |
           pnpm install
           sed -i "s/productName: Clash Party/productName: clash-party/" electron-builder.yml
-      - name: Install Build Tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libarchive-tools
       - name: Update Version for Dev Build
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -301,6 +306,7 @@ jobs:
         env:
           npm_config_arch: ${{ matrix.arch }}
           npm_config_target_arch: ${{ matrix.arch }}
+          CLASH_PARTY_HELPER_STATIC_MUSL: '1'
         run: pnpm prepare --${{ matrix.arch }}
       - name: Build
         env:
