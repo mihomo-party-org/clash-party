@@ -14,6 +14,21 @@ const ControledMihomoConfigContext = createContext<ControledMihomoConfigContextT
   undefined
 )
 
+function applyOptimisticConfigPatch(
+  prev: Partial<IMihomoConfig> | undefined,
+  value: Partial<IMihomoConfig>
+): Partial<IMihomoConfig> | undefined {
+  if (!prev) return prev
+  return {
+    ...prev,
+    ...value,
+    ...(value.tun ? { tun: { ...prev.tun, ...value.tun } } : {}),
+    ...(value.dns ? { dns: { ...prev.dns, ...value.dns } } : {}),
+    ...(value.sniffer ? { sniffer: { ...prev.sniffer, ...value.sniffer } } : {}),
+    ...(value['geox-url'] ? { 'geox-url': { ...prev['geox-url'], ...value['geox-url'] } } : {})
+  }
+}
+
 export const ControledMihomoConfigProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { t } = useTranslation()
   const { data: controledMihomoConfig, mutate: mutateControledMihomoConfig } = useSWR(
@@ -21,15 +36,19 @@ export const ControledMihomoConfigProvider: React.FC<{ children: ReactNode }> = 
     () => getControledMihomoConfig()
   )
 
-  const patchControledMihomoConfig = async (value: Partial<IMihomoConfig>): Promise<void> => {
-    try {
-      await patch(value)
-    } catch (e) {
-      await showError(e, t('common.error.updateCoreConfigFailed'))
-    } finally {
-      mutateControledMihomoConfig()
-    }
-  }
+  const patchControledMihomoConfig = React.useCallback(
+    async (value: Partial<IMihomoConfig>): Promise<void> => {
+      void mutateControledMihomoConfig((prev) => applyOptimisticConfigPatch(prev, value), false)
+      try {
+        await patch(value)
+      } catch (e) {
+        await showError(e, t('common.error.updateCoreConfigFailed'))
+      } finally {
+        await mutateControledMihomoConfig()
+      }
+    },
+    [mutateControledMihomoConfig, t]
+  )
 
   React.useEffect(() => {
     const handler = (): void => {

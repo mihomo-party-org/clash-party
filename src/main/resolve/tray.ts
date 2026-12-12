@@ -37,6 +37,7 @@ import { triggerSysProxy } from '../sys/sysproxy'
 import {
   quitWithoutCore,
   checkMihomoCorePermissions,
+  isElevationCancelledError,
   requestTunPermissions,
   restartAsAdmin
 } from '../core/manager'
@@ -299,7 +300,9 @@ export const buildContextMenu = async (): Promise<Menu> => {
                   try {
                     await requestTunPermissions()
                   } catch (error) {
-                    await trayLogger.error('Failed to grant TUN permissions from tray', error)
+                    if (!isElevationCancelledError(error)) {
+                      await trayLogger.error('Failed to grant TUN permissions from tray', error)
+                    }
                     item.checked = false
                     ipcMain.emit('updateTrayMenu')
                     return
