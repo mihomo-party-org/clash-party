@@ -205,6 +205,38 @@ describe('compileLocalConfig', () => {
     expect(provider.header.Authorization).toEqual(['token'])
   })
 
+  it('prefers refreshed source headers and age key over stale provider options', () => {
+    const draft = draftWith({
+      sources: [
+        source({
+          mode: 'http',
+          url: 'https://example.com/sub',
+          interval: 3600,
+          userAgent: 'new-ua',
+          authorization: 'new-auth',
+          ageSecretKey: 'new-age-key',
+          providerOptions: {
+            'age-secret-key': 'old-age-key',
+            header: {
+              'user-agent': ['old-ua'],
+              AUTHORIZATION: ['old-auth'],
+              'X-Custom': ['keep']
+            }
+          }
+        })
+      ]
+    })
+    const result = compileLocalConfig(draft)
+    expect(result.errors).toEqual([])
+    const provider = parse(result.yaml)['proxy-providers']['机场A']
+    expect(provider['age-secret-key']).toBe('new-age-key')
+    expect(provider.header).toEqual({
+      'X-Custom': ['keep'],
+      'User-Agent': ['new-ua'],
+      Authorization: ['new-auth']
+    })
+  })
+
   it('keeps preserved standard fields and flattens the general module', () => {
     const draft = draftWith({
       preserved: { 'geodata-mode': true },

@@ -118,16 +118,24 @@ interface IpcApi {
   getRuleStr: (id: string) => Promise<string>
   setRuleStr: (id: string, str: string) => Promise<void>
   getLocalConfig: (id?: string) => Promise<import('../../../shared/local-config').LocalDraft>
-  getLocalNode: (name?: string) => Promise<import('../../../shared/local-config').LocalObject>
-  createLocalNodes: (values: import('../../../shared/local-config').LocalObject[]) => Promise<void>
+  getLocalNode: (
+    name?: string,
+    id?: string
+  ) => Promise<import('../../../shared/local-config').LocalObject>
+  createLocalNodes: (
+    values: import('../../../shared/local-config').LocalObject[],
+    id?: string
+  ) => Promise<void>
   saveLocalNode: (
     name: string,
     value: import('../../../shared/local-config').LocalObject,
-    expected: import('../../../shared/local-config').LocalObject
+    expected: import('../../../shared/local-config').LocalObject,
+    id?: string
   ) => Promise<void>
   removeLocalNode: (
     name: string,
-    expected: import('../../../shared/local-config').LocalObject
+    expected: import('../../../shared/local-config').LocalObject,
+    id?: string
   ) => Promise<void>
   getLocalRulesEditor: () => Promise<import('../../../shared/local-config').LocalRuleEditor>
   saveLocalRules: (
@@ -164,9 +172,9 @@ interface IpcApi {
     expected?: import('../../../shared/local-config').LocalObject
   ) => Promise<void>
   previewLocalConfig: (id?: string) => Promise<import('../../../shared/local-config').LocalPreview>
-  exportLocalConfig: () => Promise<
-    import('../../../shared/local-config').LocalPreview & { path?: string }
-  >
+  exportLocalConfig: (
+    id?: string
+  ) => Promise<import('../../../shared/local-config').LocalPreview & { path?: string }>
   getFilePath: (ext: string[], title?: string, filterName?: string) => Promise<string[] | undefined>
   readTextFile: (filePath: string) => Promise<string>
   readImageFileDataURL: (filePath: string) => Promise<string>

@@ -12,7 +12,16 @@ import {
   updateProfileItem
 } from '../config/profile'
 import { compileLocalConfig } from './compiler'
-import { configureLocalSource, saveLocalProvider } from './service'
+import {
+  configureLocalSource,
+  createLocalNodes,
+  exportLocalConfig,
+  getLocalConfig,
+  getLocalNode,
+  removeLocalNode,
+  saveLocalNode,
+  saveLocalProvider
+} from './service'
 
 let testDir = ''
 
@@ -21,12 +30,13 @@ const mocks = vi.hoisted(() => ({
   generateProfile: vi.fn(),
   hotReload: vi.fn(),
   restartCore: vi.fn(),
-  send: vi.fn()
+  send: vi.fn(),
+  showSaveDialog: vi.fn()
 }))
 
 vi.mock('electron', () => ({
   app: { getVersion: () => '2.0.5', getPath: () => testDir },
-  dialog: { showSaveDialog: vi.fn() },
+  dialog: { showSaveDialog: mocks.showSaveDialog },
   BrowserWindow: {
     getAllWindows: () => [{ webContents: { send: mocks.send } }]
   }
@@ -392,5 +402,108 @@ describe('nodeSource cleanup and unbinding', () => {
     expect(finalLocal['proxy-groups'][0].use).toEqual([])
     expect(finalLocal['proxy-groups'][0].proxies).toEqual(['DIRECT'])
     expect((await getProfileItem('bound-other'))?.nodeSource).toBeUndefined()
+  })
+})
+
+describe('local profile consistency', () => {
+  it('renames a proxy-provider with proxy-groups[].use and nodeSource binding', async () => {
+    await updateProfileConfig((config) => {
+      config.items.push({
+        id: 'bound-rename',
+        type: 'remote',
+        name: 'BoundRename',
+        url: 'https://example.test/rename'
+      })
+      return config
+    })
+    await configureLocalSource('bound-rename', {
+      mode: 'group',
+      providerName: 'OldProvider',
+      targetGroups: ['PROXY']
+    })
+    const localFile = path.join(testDir, 'profiles', 'local.yaml')
+    const before = parse(readFileSync(localFile, 'utf8'))
+    before['proxy-groups'][0].use = ['OldProvider', 'OldProvider']
+    writeFileSync(localFile, stringify(before))
+    const oldProvider = before['proxy-providers'].OldProvider
+    mocks.send.mockClear()
+
+    await saveLocalProvider(
+      'proxy-providers',
+      'OldProvider',
+      'NewProvider',
+      oldProvider,
+      oldProvider
+    )
+
+    const after = parse(readFileSync(localFile, 'utf8'))
+    expect(after['proxy-providers']).not.toHaveProperty('OldProvider')
+    expect(after['proxy-providers'].NewProvider).toEqual(oldProvider)
+    expect(after['proxy-groups'][0].use).toEqual(['NewProvider'])
+    expect((await getProfileItem('bound-rename'))?.nodeSource).toMatchObject({
+      name: 'NewProvider'
+    })
+    expect(mocks.send).toHaveBeenCalledWith('profileConfigUpdated')
+  })
+
+  it('scopes inactive local profile node and export operations without reloading core', async () => {
+    await updateProfileConfig((config) => {
+      config.items.push({ id: 'inactive-local', type: 'local', name: 'Inactive' })
+      return config
+    })
+    const inactiveDraft = defaultLocalDraft()
+    inactiveDraft.modules.general = 'mixed-port: 7895\nmode: rule\n'
+    inactiveDraft.modules.proxies = stringify([
+      { name: 'InactiveNode', type: 'http', server: '127.0.0.1', port: 8080 }
+    ])
+    inactiveDraft.modules['proxy-groups'] = stringify([
+      { name: 'INACTIVE', type: 'select', proxies: ['InactiveNode', 'DIRECT'] }
+    ])
+    inactiveDraft.modules.rules = '- MATCH,INACTIVE\n'
+    const inactiveFile = path.join(testDir, 'profiles', 'inactive-local.yaml')
+    writeFileSync(inactiveFile, compileLocalConfig(inactiveDraft).yaml)
+    const activeFile = path.join(testDir, 'profiles', 'local.yaml')
+    const activeBefore = readFileSync(activeFile, 'utf8')
+
+    const inactive = await getLocalConfig('inactive-local')
+    expect(parse(inactive.modules.general)['mixed-port']).toBe(7895)
+    expect(parse((await getLocalConfig()).modules.general)['mixed-port']).toBe(7890)
+
+    mocks.showSaveDialog.mockResolvedValue({ canceled: true, filePath: undefined })
+    const exported = await exportLocalConfig('inactive-local')
+    expect(exported.errors).toEqual([])
+    const exportedConfig = parse(exported.yaml)
+    expect(exportedConfig['mixed-port']).toBe(7895)
+    expect(exportedConfig.proxies.map((node: { name: string }) => node.name)).toEqual([
+      'InactiveNode'
+    ])
+
+    const node = await getLocalNode('InactiveNode', 'inactive-local')
+    expect(node).toMatchObject({ name: 'InactiveNode', port: 8080 })
+    await expect(getLocalNode('InactiveNode')).rejects.toThrow('找不到节点')
+
+    await createLocalNodes(
+      [{ name: 'AddedNode', type: 'http', server: '127.0.0.1', port: 8081 }],
+      'inactive-local'
+    )
+    const afterCreate = parse(readFileSync(inactiveFile, 'utf8'))
+    expect(afterCreate.proxies.map((item: { name: string }) => item.name)).toEqual([
+      'InactiveNode',
+      'AddedNode'
+    ])
+    expect(readFileSync(activeFile, 'utf8')).toBe(activeBefore)
+
+    const added = await getLocalNode('AddedNode', 'inactive-local')
+    await saveLocalNode('AddedNode', { ...added, port: 8082 }, added, 'inactive-local')
+    expect((await getLocalNode('AddedNode', 'inactive-local')).port).toBe(8082)
+    expect(readFileSync(activeFile, 'utf8')).toBe(activeBefore)
+
+    const updated = await getLocalNode('AddedNode', 'inactive-local')
+    await removeLocalNode('AddedNode', updated, 'inactive-local')
+    const afterRemove = parse(readFileSync(inactiveFile, 'utf8'))
+    expect(afterRemove.proxies.map((item: { name: string }) => item.name)).toEqual(['InactiveNode'])
+    expect(readFileSync(activeFile, 'utf8')).toBe(activeBefore)
+    expect((await getProfileConfig()).current).toBe('local')
+    expect(mocks.hotReload).not.toHaveBeenCalled()
   })
 })

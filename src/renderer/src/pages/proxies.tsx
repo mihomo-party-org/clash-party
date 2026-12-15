@@ -181,7 +181,8 @@ const Proxies: React.FC = () => {
   const { mode = 'rule' } = controledMihomoConfig || {}
   const { groups: groupData, mutate, showHidden, setShowHidden } = useGroups()
   const { appConfig, patchAppConfig } = useAppConfig()
-  const { isLocalActive: localMode } = useActiveProfile()
+  const { currentProfileItem, isLocalActive: localMode } = useActiveProfile()
+  const currentProfileId = currentProfileItem?.id
   const [editMode, setEditMode] = useState(false)
   const editing = localMode && editMode
   const [editingGroup, setEditingGroup] = useState<string>()
@@ -195,6 +196,12 @@ const Proxies: React.FC = () => {
     error: localError,
     mutate: mutateLocal
   } = useSWR(editing ? 'getLocalConfig' : null, () => getLocalConfig())
+  useEffect(() => {
+    if (!editing) return
+    return window.electron.ipcRenderer.on('localConfigUpdated', () => {
+      void mutateLocal()
+    })
+  }, [editing, mutateLocal])
   const { configuredGroups, groupConfigError } = useMemo(() => {
     if (!localState) return { configuredGroups: [] }
     try {
@@ -268,12 +275,11 @@ const Proxies: React.FC = () => {
     }
   }
   useEffect(() => {
-    if (!localMode) {
-      setEditMode(false)
-      setEditingGroup(undefined)
-      setCreatingGroup(false)
-    }
-  }, [localMode])
+    setEditMode(false)
+    setEditingGroup(undefined)
+    setCreatingGroup(false)
+    setGroupOrder(undefined)
+  }, [localMode, currentProfileId])
 
   const {
     proxyDisplayMode = 'simple',

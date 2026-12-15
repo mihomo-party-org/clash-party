@@ -9,8 +9,12 @@ import type { LocalObject } from '../../../../shared/local-config'
 import NodeCard from './node-card'
 import NodeModal from './node-modal'
 
-const LocalNodes: React.FC = () => {
-  const { data, error, mutate } = useSWR('getLocalConfig', () => getLocalConfig())
+/* eslint-disable react/prop-types */
+const LocalNodes: React.FC<{ profileId?: string }> = ({ profileId }) => {
+  const { data, error, mutate } = useSWR(
+    profileId === undefined ? 'getLocalConfig' : (['getLocalConfig', profileId] as const),
+    () => (profileId === undefined ? getLocalConfig() : getLocalConfig(profileId))
+  )
   const [editing, setEditing] = useState<string>()
   const [creating, setCreating] = useState(false)
   const nodes = useMemo<LocalObject[]>(() => {
@@ -43,7 +47,7 @@ const LocalNodes: React.FC = () => {
               node={node}
               onEdit={() => setEditing(String(node.name))}
               onDelete={async () => {
-                await removeLocalNode(String(node.name), node)
+                await removeLocalNode(String(node.name), node, profileId)
                 await mutate()
               }}
             />
@@ -62,6 +66,7 @@ const LocalNodes: React.FC = () => {
         <NodeModal
           key={creating ? 'new-node' : `edit:${editing}`}
           name={creating ? undefined : editing}
+          profileId={profileId}
           onClose={() => {
             setCreating(false)
             setEditing(undefined)

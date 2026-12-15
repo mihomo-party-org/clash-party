@@ -9,11 +9,12 @@ import { parseLocalNodeInput } from '../../../../shared/local-node/parse'
 
 interface Props {
   mode: 'import-link' | 'import-yaml'
+  profileId?: string
   onParsed: (node: LocalObject) => void
   onImported: () => void
 }
 
-const NodeImport: React.FC<Props> = ({ mode, onParsed, onImported }) => {
+const NodeImport: React.FC<Props> = ({ mode, profileId, onParsed, onImported }) => {
   const [text, setText] = useState('')
   const [errors, setErrors] = useState<string[]>([])
   const [batch, setBatch] = useState<LocalObject[]>([])
@@ -32,7 +33,7 @@ const NodeImport: React.FC<Props> = ({ mode, onParsed, onImported }) => {
   const importBatch = async (): Promise<void> => {
     setSaving(true)
     try {
-      await createLocalNodes(batch)
+      await createLocalNodes(batch, profileId)
       toast.success(`已导入 ${batch.length} 个节点`)
       onImported()
     } catch (error) {
