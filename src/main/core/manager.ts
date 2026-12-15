@@ -80,9 +80,7 @@ export {
   waitForAdminRestartSource,
   requestTunPermissions,
   showTunPermissionDialog,
-  showErrorDialog,
-  checkTunPermissions,
-  manualGrantCorePermition
+  showErrorDialog
 } from './permissions'
 
 const execFilePromise = promisify(execFile)

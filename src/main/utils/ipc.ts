@@ -69,9 +69,7 @@ import {
 import {
   quitWithoutCore,
   restartCore,
-  checkTunPermissions,
   grantTunPermissions,
-  manualGrantCorePermition,
   checkAdminPrivileges,
   restartAsAdmin,
   checkMihomoCorePermissions,
@@ -367,9 +365,7 @@ const asyncHandlers: Record<string, AsyncFn> = {
   quitWithoutCore,
   // System
   triggerSysProxy,
-  checkTunPermissions,
   grantTunPermissions,
-  manualGrantCorePermition,
   checkAdminPrivileges,
   restartAsAdmin,
   checkMihomoCorePermissions,

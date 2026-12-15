@@ -102,9 +102,7 @@ const validInvokeChannels = [
   'quitWithoutCore',
   // System
   'triggerSysProxy',
-  'checkTunPermissions',
   'grantTunPermissions',
-  'manualGrantCorePermition',
   'checkAdminPrivileges',
   'restartAsAdmin',
   'checkMihomoCorePermissions',

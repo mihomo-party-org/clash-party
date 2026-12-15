@@ -473,11 +473,3 @@ export async function checkAdminRestartForTun(restartCore: () => Promise<void>):
     await validateTunPermissionsOnStartup(restartCore)
   }
 }
-
-export function checkTunPermissions(): Promise<boolean> {
-  return checkMihomoCorePermissions()
-}
-
-export function manualGrantCorePermition(): Promise<void> {
-  return grantTunPermissions()
-}
