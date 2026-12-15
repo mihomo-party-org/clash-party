@@ -61,7 +61,6 @@ import {
   cleanupSocketFile,
   cleanupWindowsNamedPipes,
   isInaccessibleCoreProcess,
-  validateWindowsPipeAccess,
   waitForCoreReady,
   verifyProcessOwner
 } from './process'
@@ -86,8 +85,6 @@ export {
   manualGrantCorePermition
 } from './permissions'
 
-export { getDefaultDevice } from './dns'
-
 const execFilePromise = promisify(execFile)
 const ctlParam = process.platform === 'win32' ? '-ext-ctl-pipe' : '-ext-ctl-unix'
 const coreHookTimeout = 30000
@@ -95,7 +92,6 @@ const automaticRestartDelay = 750
 // macOS 释放 utun 通常需要 1-2 秒；等待 3 秒后再升级为 SIGKILL，
 // 避免新核心启动时旧核心仍占用虚拟网卡。
 const coreShutdownTimeout = 3000
-const resumeReloadDelay = 5000
 // 同一次失败内核可能连打多行，10 秒内只提示一次，避免弹窗刷屏
 const tunFailureReportInterval = 10000
 const tunRecoveryDelay = 2000
@@ -127,7 +123,6 @@ interface QueuedRestart {
 }
 let cancelActiveStartup: ((reason: Error) => void) | null = null
 let automaticRestartController: AbortController | null = null
-let resumeReloadTimer: NodeJS.Timeout | null = null
 let activeTunErrorDispose: (() => void) | null = null
 let activeCoreListenersDispose: (() => void) | null = null
 const notifiedTailscaleAuthKeys = new Set<string>()
@@ -505,13 +500,6 @@ export function initCoreWatcher(): void {
       showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
     }
   })
-
-  // 监听 restartCore 事件（用于 DNS 状态恢复等场景，避免循环依赖）
-  ipcMain.removeAllListeners('restartCore')
-  ipcMain.on('restartCore', async () => {
-    await restartCore()
-    mainWindow?.webContents.send('appConfigUpdated')
-  })
 }
 
 // 清理核心文件监听
@@ -619,10 +607,6 @@ async function prepareCore(detached: boolean, skipStop = false): Promise<CoreCon
   // 获取动态 IPC 路径
   const ipcPath = getMihomoIpcPath()
   managerLogger.info(`Using IPC path: ${ipcPath}`)
-
-  if (process.platform === 'win32') {
-    await validateWindowsPipeAccess(ipcPath)
-  }
 
   const startupMode: CoreStartupMode = coreStartupMode === 'post-up' ? 'post-up' : 'log'
   const startupHook =
@@ -1331,41 +1315,8 @@ export function restartCore(forceStop = false): Promise<void> {
   return queuedRestart.promise
 }
 
-// 系统挂起会带走 TUN 网卡上的路由和 DNS 劫持规则：唤醒后内核进程还在、HTTP 代理端口
-// 也还在，但 TUN 的 DNS 劫持已经不响应（#1231 报告者用 dig 复现过），于是浏览器拿到真实
-// 解析结果，表现为「挂久了就没网」（#159）。用户的手动解法是去 DNS 设置里存一次，
-// 那条路径走的就是 mihomoHotReloadConfig ——内核侧 executor.ApplyConfig 会重跑
-// updateDNS / updateTun / updateIPTables 并 resolver.ResetConnection()，规则随之重建。
-// 这里在 resume 后自动做同一件事，省去用户手动开关。
-async function reloadCoreAfterResume(): Promise<void> {
-  if (!hasCoreProcess()) return
-  const { tun } = await getControledMihomoConfig()
-  if (!tun?.enable) return
-
-  await mihomoHotReloadConfig()
-  managerLogger.info('Reloaded core config after system resume')
-}
-
-export function handleSystemResume(): void {
-  if (resumeReloadTimer) clearTimeout(resumeReloadTimer)
-  // 唤醒瞬间物理网卡通常还没重新连上，auto-detect-interface 会认到错误的出口，
-  // 等一小会儿再重载。
-  resumeReloadTimer = setTimeout(() => {
-    resumeReloadTimer = null
-    reloadCoreAfterResume().catch((error) => {
-      managerLogger.warn('Failed to reload core config after system resume', error)
-    })
-  }, resumeReloadDelay)
-}
-
-export function cancelSystemResumeReload(): void {
-  if (!resumeReloadTimer) return
-  clearTimeout(resumeReloadTimer)
-  resumeReloadTimer = null
-}
-
 // 保持核心运行
-export async function keepCoreAlive(): Promise<boolean> {
+async function keepCoreAlive(): Promise<boolean> {
   try {
     await startCore(true)
     if (child?.pid) {

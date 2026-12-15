@@ -25,12 +25,15 @@ const h = vi.hoisted(() => ({
   showMessageBox: vi.fn(),
   emit: vi.fn(),
   warn: vi.fn(),
+  ipcMainOn: vi.fn(),
+  ipcMainRemoveAllListeners: vi.fn(),
   watch: vi.fn(),
   existsSync: vi.fn(),
   readFile: vi.fn(),
   mkdir: vi.fn(),
   rm: vi.fn(),
   writeFile: vi.fn(),
+  chokidarWatch: vi.fn(),
   startMihomoTraffic: vi.fn(),
   startMihomoConnections: vi.fn(),
   startMihomoLogs: vi.fn(),
@@ -41,7 +44,7 @@ const h = vi.hoisted(() => ({
   stopMihomoMemory: vi.fn()
 }))
 
-vi.mock('chokidar', () => ({ default: {} }))
+vi.mock('chokidar', () => ({ default: { watch: h.chokidarWatch } }))
 vi.mock('fs', () => ({ existsSync: h.existsSync, watch: h.watch }))
 vi.mock('fs/promises', () => ({
   readFile: h.readFile,
@@ -52,7 +55,11 @@ vi.mock('fs/promises', () => ({
 vi.mock('electron', () => ({
   app: {},
   dialog: { showMessageBox: h.showMessageBox },
-  ipcMain: { emit: h.emit, on: vi.fn(), removeAllListeners: vi.fn() },
+  ipcMain: {
+    emit: h.emit,
+    on: h.ipcMainOn,
+    removeAllListeners: h.ipcMainRemoveAllListeners
+  },
   net: { isOnline: () => h.online }
 }))
 vi.mock('../window', () => ({
@@ -73,7 +80,8 @@ vi.mock('../utils/dirs', () => ({
   mihomoProfileWorkDir: (id: string) => `/test/work/${id}`,
   mihomoTestDir: () => '/test/check',
   mihomoWorkConfigPath: (id: string) => `/test/work/${id}/config.yaml`,
-  mihomoWorkDir: () => '/test/work'
+  mihomoWorkDir: () => '/test/work',
+  specificCoreDir: () => '/test/specific-core'
 }))
 vi.mock('../resolve/gistApi', () => ({
   uploadRuntimeConfigIfChanged: h.uploadRuntimeConfigIfChanged
@@ -120,7 +128,6 @@ vi.mock('./permissions', () => ({
 vi.mock('./process', () => ({
   cleanupSocketFile: h.cleanupSocketFile,
   cleanupWindowsNamedPipes: h.cleanupWindowsNamedPipes,
-  validateWindowsPipeAccess: vi.fn(),
   waitForCoreReady: h.waitForCoreReady,
   verifyProcessOwner: vi.fn()
 }))
@@ -228,6 +235,8 @@ beforeEach(() => {
   h.online = true
   h.warn.mockReset()
   h.emit.mockReset()
+  h.ipcMainOn.mockReset()
+  h.ipcMainRemoveAllListeners.mockReset()
   h.showMessageBox.mockReset().mockResolvedValue({ response: 0 })
   h.existsSync.mockReset().mockReturnValue(false)
   h.readFile.mockReset().mockResolvedValue('')
@@ -240,6 +249,9 @@ beforeEach(() => {
     fsWatchers.push(watcher)
     return watcher
   })
+  h.chokidarWatch
+    .mockReset()
+    .mockImplementation(() => Object.assign(new EventEmitter(), { close: vi.fn() }))
   h.startMihomoTraffic.mockReset().mockResolvedValue(undefined)
   h.startMihomoConnections.mockReset().mockResolvedValue(undefined)
   h.startMihomoLogs.mockReset().mockResolvedValue(undefined)
@@ -505,6 +517,17 @@ describe('post-up startup', () => {
 
     expect(fsWatchers[0].close).toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('initCoreWatcher', () => {
+  it('does not register the removed restartCore IPC listener', async () => {
+    const { initCoreWatcher } = await import('./manager')
+    initCoreWatcher()
+
+    expect(h.chokidarWatch).toHaveBeenCalledTimes(1)
+    expect(h.ipcMainOn).not.toHaveBeenCalled()
+    expect(h.ipcMainRemoveAllListeners).not.toHaveBeenCalled()
   })
 })
 
