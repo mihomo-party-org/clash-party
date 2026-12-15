@@ -42,8 +42,8 @@ interface Props {
   info: IProfileItem
   isCurrent: boolean
   source?: LocalSource
-  addProfileItem: (item: Partial<IProfileItem>) => Promise<void>
-  removeProfileItem: (id: string) => Promise<void>
+  addProfileItem: (item: Partial<IProfileItem>) => Promise<boolean | void>
+  removeProfileItem: (id: string) => Promise<boolean | void>
   mutateProfileConfig: () => void
   onPress?: () => Promise<void>
 }
