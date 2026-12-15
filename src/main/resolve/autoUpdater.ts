@@ -235,7 +235,7 @@ async function installUpdate(version: string): Promise<void> {
           const escapedPath = installerPath.replace(/'/g, "''")
           const argsString = installerArgs.map((arg) => arg.replace(/'/g, "''")).join("', '")
 
-          const command = `powershell  -NoProfile -Command "Start-Process -FilePath '${escapedPath}' -ArgumentList '${argsString}' -Verb RunAs -WindowStyle Hidden"`
+          const command = `powershell -NoProfile -Command "Start-Process -FilePath '${escapedPath}' -ArgumentList '${argsString}' -Verb RunAs -WindowStyle Hidden"`
 
           await appLogger.info('Starting installer with elevated privileges')
 
@@ -250,7 +250,8 @@ async function installUpdate(version: string): Promise<void> {
 
         // Fallback: 尝试使用 shell.openPath 打开安装包
         try {
-          await shell.openPath(path.join(dataDir(), file))
+          const openError = await shell.openPath(path.join(dataDir(), file))
+          if (openError) throw new Error(openError)
           await appLogger.info('Opened installer with shell.openPath as fallback')
         } catch (fallbackError) {
           await appLogger.error('Fallback method also failed', fallbackError)
