@@ -60,7 +60,7 @@ vi.mock('../resolve/trafficMonitor', () => ({}))
 vi.mock('../sys/sysproxy', () => ({}))
 vi.mock('../utils/init', () => ({
   ensureRuntimeFiles: h.ensureRuntimeFiles,
-  safeShowErrorBox: vi.fn()
+  showErrorBoxAsync: vi.fn()
 }))
 vi.mock('../utils/age', () => ({ parseAgeSecretKeys: () => [] }))
 vi.mock('../../shared/i18n', () => ({ default: { t: (key: string) => key } }))

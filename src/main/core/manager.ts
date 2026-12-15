@@ -30,7 +30,7 @@ import {
 import { uploadRuntimeConfigIfChanged } from '../resolve/gistApi'
 import { startMonitor } from '../resolve/trafficMonitor'
 import { switchPacSysProxyToManual } from '../sys/sysproxy'
-import { ensureRuntimeFiles, safeShowErrorBox } from '../utils/init'
+import { ensureRuntimeFiles, showErrorBoxAsync } from '../utils/init'
 import { parseAgeSecretKeys } from '../utils/age'
 import i18next from '../../shared/i18n'
 import { managerLogger } from '../utils/logger'
@@ -485,7 +485,7 @@ export function initCoreWatcher(): void {
     try {
       await restartCore(true)
     } catch (e) {
-      safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
+      showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
     }
   })
 
@@ -1283,7 +1283,7 @@ export async function keepCoreAlive(): Promise<boolean> {
     }
     return Boolean(child?.pid)
   } catch (e) {
-    safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
+    showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
     return false
   }
 }
