@@ -354,8 +354,8 @@ app
       try {
         initCoreWatcher()
         const startPromises = await startCoreForStartup()
-        if (startPromises.length > 0) {
-          startPromises[0].then(async () => {
+        void Promise.allSettled(startPromises)
+          .then(async () => {
             await Promise.allSettled([
               initProfileUpdater().catch((e) =>
                 mainLogger.warn('Failed to init profile updater', e)
@@ -368,7 +368,7 @@ app
               )
             ])
           })
-        }
+          .catch((e) => mainLogger.warn('Failed post-core startup tasks', e))
         coreStarted = true
       } catch (e) {
         showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)

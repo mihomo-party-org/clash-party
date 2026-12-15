@@ -102,7 +102,7 @@ const tunRecoveryDelay = 2000
 const tunOfflineMaxChecks = 5
 const coreProcessNames = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
 const tailscaleAuthNotificationKeyPrefix = 'tailscale-auth:'
-const directCoreLogLineLimit = 16 * 1024
+const coreOutputLineLimit = 16 * 1024
 
 // 核心进程状态
 interface CoreProcessWatchdog {
@@ -129,6 +129,7 @@ let cancelActiveStartup: ((reason: Error) => void) | null = null
 let automaticRestartController: AbortController | null = null
 let resumeReloadTimer: NodeJS.Timeout | null = null
 let activeTunErrorDispose: (() => void) | null = null
+let activeCoreListenersDispose: (() => void) | null = null
 const notifiedTailscaleAuthKeys = new Set<string>()
 const tailscaleAuthKeysByName = new Map<string, Set<string>>()
 let directCoreLogLineBuffer = ''
@@ -149,6 +150,7 @@ interface CoreStartupHook {
 interface CoreHookWaiter {
   promise: Promise<void>
   attachProcess: (process: ChildProcess) => void
+  dispose: () => void
 }
 
 export function hasCoreProcess(): boolean {
@@ -282,23 +284,34 @@ function notifyTailscaleLog(line: string): void {
   })
 }
 
-function handleDirectCoreLogData(data: Buffer | string): void {
-  const text = data.toString().replaceAll('\r\n', '\n')
-  const combined = directCoreLogLineBuffer + text
+function consumeLineChunks(
+  buffer: string,
+  chunk: Buffer | string,
+  maxBufferLen: number,
+  onLine: (line: string) => void
+): string {
+  const combined = (buffer + chunk.toString()).replaceAll('\r\n', '\n')
   const lines = combined.split('\n')
+  let nextBuffer = ''
 
   if (combined.endsWith('\n')) {
-    directCoreLogLineBuffer = ''
+    lines.pop()
   } else {
-    directCoreLogLineBuffer = lines.pop() ?? ''
-    if (directCoreLogLineBuffer.length > directCoreLogLineLimit) {
-      directCoreLogLineBuffer = directCoreLogLineBuffer.slice(-directCoreLogLineLimit)
-    }
+    const remaining = lines.pop() ?? ''
+    nextBuffer = remaining.length > maxBufferLen ? remaining.slice(-maxBufferLen) : remaining
   }
 
-  for (const line of lines) {
-    notifyTailscaleLog(line)
-  }
+  for (const line of lines) onLine(line)
+  return nextBuffer
+}
+
+function handleDirectCoreLogData(data: Buffer | string): void {
+  directCoreLogLineBuffer = consumeLineChunks(
+    directCoreLogLineBuffer,
+    data,
+    coreOutputLineLimit,
+    notifyTailscaleLog
+  )
 }
 
 function flushDirectCoreLogNotifications(): void {
@@ -422,6 +435,10 @@ function createCoreHookWaiter(hook: CoreStartupHook): CoreHookWaiter {
     attachProcess: (process) => {
       attachedProcess = process
       attachedProcess.once('close', handleClose)
+    },
+    dispose: () => {
+      completed = true
+      cleanup()
     }
   }
 }
@@ -775,30 +792,38 @@ function setupCoreListeners(
 ): void {
   const { logLevel, startupMode } = config
   let startupSettled = false
-  const startupTimer =
-    startupMode === 'log'
-      ? setTimeout(() => {
-          rejectStartup(new Error(`Timed out waiting for core API readiness: ${coreHookTimeout}ms`))
-        }, coreHookTimeout)
-      : undefined
+  let listenersDetached = false
+  let apiReadySeen = false
+  let providerReadySettled = false
+  let controllerErrorSeen = false
+  let stdoutLineBuffer = ''
+  let resolveProviderReady: (ready: boolean) => void = () => {}
+  const providerReady = new Promise<boolean>((resolvePromise) => {
+    resolveProviderReady = resolvePromise
+  })
 
-  const resolveStartup = (value: Promise<void>[]): void => {
-    if (startupSettled) return
-    startupSettled = true
-    if (startupTimer) clearTimeout(startupTimer)
-    resolve(value)
+  const settleProviderReady = (ready: boolean): void => {
+    if (providerReadySettled) return
+    providerReadySettled = true
+    resolveProviderReady(ready)
   }
 
-  const rejectStartup = (reason: unknown): void => {
-    if (startupSettled) return
-    startupSettled = true
-    if (startupTimer) clearTimeout(startupTimer)
-    if (child === proc) {
-      child = null
-      proc.kill('SIGTERM')
-      stopCoreProcessWatchdog(proc.pid)
+  activeTunErrorDispose?.()
+  const tunErrorHandler = createTunErrorHandler(
+    () => child === proc && coreOperationPhase !== 'shutting-down'
+  )
+  activeTunErrorDispose = tunErrorHandler.dispose
+
+  const finalizeCoreStartup = async (): Promise<void> => {
+    const ready = await providerReady
+    if (!ready || listenersDetached || child !== proc || coreOperationPhase === 'shutting-down') {
+      return
     }
-    reject(reason)
+    try {
+      await completeCoreStartup(logLevel)
+    } catch (error) {
+      managerLogger.warn('Failed to complete core startup', error)
+    }
   }
 
   const startMihomoApiStreams = async (): Promise<void> => {
@@ -813,18 +838,157 @@ function setupCoreListeners(
     void startProxyProviderWatcher()
   }
 
+  const resolveStartup = (value: Promise<void>[]): void => {
+    if (startupSettled) return
+    startupSettled = true
+    if (startupTimer) clearTimeout(startupTimer)
+    hookWaiter?.dispose()
+    resolve(value)
+  }
+
+  const rejectStartup = (reason: unknown): void => {
+    if (startupSettled) return
+    startupSettled = true
+    if (startupTimer) clearTimeout(startupTimer)
+    detachStdoutListeners()
+    hookWaiter?.dispose()
+    if (child === proc) {
+      child = null
+      proc.kill('SIGTERM')
+      stopCoreProcessWatchdog(proc.pid)
+    }
+    reject(reason)
+  }
+
+  const startupTimer =
+    startupMode === 'log'
+      ? setTimeout(() => {
+          rejectStartup(new Error(`Timed out waiting for core API readiness: ${coreHookTimeout}ms`))
+        }, coreHookTimeout)
+      : undefined
+
+  const handleTunPermissionError = async (): Promise<void> => {
+    tunErrorHandler.dispose()
+    await patchControledMihomoConfig({ tun: { enable: false } }).catch((error) => {
+      managerLogger.warn('Failed to disable TUN after permission error', error)
+    })
+    mainWindow?.webContents.send('controledMihomoConfigUpdated')
+    ipcMain.emit('updateTrayMenu')
+    rejectStartup(i18next.t('tun.error.tunPermissionDenied'))
+  }
+
+  const handleTunListeningError = async (line: string): Promise<void> => {
+    await tunErrorHandler.handle(line)
+  }
+
+  const handleControllerError = async (line: string): Promise<void> => {
+    managerLogger.error('External controller listen error detected:', line)
+    if (process.platform === 'win32') {
+      managerLogger.info('Attempting Windows pipe cleanup and retry...')
+      try {
+        await cleanupWindowsNamedPipes(true)
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+      } catch (cleanupError) {
+        managerLogger.error('Pipe cleanup failed:', cleanupError)
+      }
+    }
+    rejectStartup(i18next.t('mihomo.error.externalControllerListenError'))
+  }
+
+  const startApiReady = async (): Promise<void> => {
+    await startMihomoApiStreams()
+    if (listenersDetached || startupSettled) return
+    resolveStartup([finalizeCoreStartup()])
+  }
+
+  const handleStdoutLine = (line: string): void => {
+    if (
+      !providerReadySettled &&
+      line.toLowerCase().includes('start initial compatible provider default')
+    ) {
+      settleProviderReady(true)
+    }
+
+    // TUN 权限错误
+    if (line.includes('configure tun interface: operation not permitted')) {
+      void handleTunPermissionError().catch((error) => {
+        managerLogger.warn('Failed to handle TUN permission error', error)
+      })
+      return
+    }
+
+    // 其它虚拟网卡创建失败：内核打印 "Start TUN listening error" 并在 ReCreateTun 的 defer 里
+    // 暂时关闭自身 TUN；权限错误或持续冲突关闭开关并提示，瞬态错误则延迟热重载恢复。
+    if (line.includes('Start TUN listening error')) {
+      void handleTunListeningError(line).catch((error) => {
+        managerLogger.warn('Failed to handle TUN listening error', error)
+      })
+      return
+    }
+
+    // 控制器监听错误
+    const isControllerError =
+      (process.platform !== 'win32' && line.includes('External controller unix listen error')) ||
+      (process.platform === 'win32' && line.includes('External controller pipe listen error'))
+
+    if (isControllerError) {
+      if (controllerErrorSeen) return
+      controllerErrorSeen = true
+      void handleControllerError(line).catch((error) => {
+        managerLogger.warn('Failed to handle external controller listen error', error)
+      })
+      return
+    }
+
+    if (startupMode !== 'log' || apiReadySeen) return
+
+    // API 就绪
+    const isApiReady =
+      (process.platform !== 'win32' && line.includes('RESTful API unix listening at')) ||
+      (process.platform === 'win32' && line.includes('RESTful API pipe listening at'))
+
+    if (!isApiReady) return
+    apiReadySeen = true
+    void startApiReady().catch(rejectStartup)
+  }
+
+  const onStdoutData = (chunk: Buffer | string): void => {
+    if (listenersDetached) return
+    stdoutLineBuffer = consumeLineChunks(
+      stdoutLineBuffer,
+      chunk,
+      coreOutputLineLimit,
+      handleStdoutLine
+    )
+  }
+
+  const detachStdoutListeners = (): void => {
+    if (listenersDetached) return
+    listenersDetached = true
+    settleProviderReady(false)
+    proc.stdout?.off('data', onStdoutData)
+    if (activeCoreListenersDispose === detachStdoutListeners) {
+      activeCoreListenersDispose = null
+    }
+  }
+
+  activeCoreListenersDispose = detachStdoutListeners
+
   proc.once('error', (error) => {
     managerLogger.error('Core process error', error)
     rejectStartup(new Error(`Failed to start core process: ${error.message}`))
   })
 
-  activeTunErrorDispose?.()
-  const tunErrorHandler = createTunErrorHandler(
-    () => child === proc && coreOperationPhase !== 'shutting-down'
-  )
-  activeTunErrorDispose = tunErrorHandler.dispose
+  proc.stdout?.on('data', onStdoutData)
 
   proc.on('close', async (code, signal) => {
+    if (!listenersDetached && stdoutLineBuffer) {
+      const residual = stdoutLineBuffer
+      stdoutLineBuffer = ''
+      handleStdoutLine(residual)
+    }
+    stdoutLineBuffer = ''
+    detachStdoutListeners()
     tunErrorHandler.dispose()
     if (activeTunErrorDispose === tunErrorHandler.dispose) {
       activeTunErrorDispose = null
@@ -862,87 +1026,6 @@ function setupCoreListeners(
     }
   })
 
-  proc.stdout?.on('data', async (data) => {
-    const str = data.toString()
-
-    // TUN 权限错误
-    if (str.includes('configure tun interface: operation not permitted')) {
-      tunErrorHandler.dispose()
-      await patchControledMihomoConfig({ tun: { enable: false } }).catch((error) => {
-        managerLogger.warn('Failed to disable TUN after permission error', error)
-      })
-      mainWindow?.webContents.send('controledMihomoConfigUpdated')
-      ipcMain.emit('updateTrayMenu')
-      rejectStartup(i18next.t('tun.error.tunPermissionDenied'))
-      return
-    }
-
-    // 其它虚拟网卡创建失败：内核打印 "Start TUN listening error" 并在 ReCreateTun 的 defer 里
-    // 暂时关闭自身 TUN；权限错误或持续冲突关闭开关并提示，瞬态错误则延迟热重载恢复。
-    const tunErrorLine = str
-      .split('\n')
-      .find((line: string) => line.includes('Start TUN listening error'))
-    if (tunErrorLine) {
-      await tunErrorHandler.handle(tunErrorLine)
-      return
-    }
-
-    // 控制器监听错误
-    const isControllerError =
-      (process.platform !== 'win32' && str.includes('External controller unix listen error')) ||
-      (process.platform === 'win32' && str.includes('External controller pipe listen error'))
-
-    if (isControllerError) {
-      managerLogger.error('External controller listen error detected:', str)
-
-      if (process.platform === 'win32') {
-        managerLogger.info('Attempting Windows pipe cleanup and retry...')
-        try {
-          await cleanupWindowsNamedPipes(true)
-          await new Promise((r) => setTimeout(r, 2000))
-        } catch (cleanupError) {
-          managerLogger.error('Pipe cleanup failed:', cleanupError)
-        }
-      }
-
-      rejectStartup(i18next.t('mihomo.error.externalControllerListenError'))
-      return
-    }
-
-    if (startupMode === 'post-up') {
-      return
-    }
-
-    // API 就绪
-    const isApiReady =
-      (process.platform !== 'win32' && str.includes('RESTful API unix listening at')) ||
-      (process.platform === 'win32' && str.includes('RESTful API pipe listening at'))
-
-    if (isApiReady) {
-      resolveStartup([
-        new Promise((innerResolve) => {
-          proc.stdout?.on('data', async (innerData) => {
-            if (
-              innerData
-                .toString()
-                .toLowerCase()
-                .includes('start initial compatible provider default')
-            ) {
-              completeCoreStartup(logLevel)
-                .then(() => innerResolve())
-                .catch((error) => {
-                  managerLogger.warn('Failed to complete core startup', error)
-                  innerResolve()
-                })
-            }
-          })
-        })
-      ])
-
-      await startMihomoApiStreams()
-    }
-  })
-
   if (startupMode === 'post-up') {
     if (!hookWaiter) {
       rejectStartup(new Error('Core post-up startup mode requires a startup hook'))
@@ -953,7 +1036,12 @@ function setupCoreListeners(
       .then(async () => {
         managerLogger.info('Core post-up hook triggered')
         await startMihomoApiStreams()
-        resolveStartup([completeCoreStartup(logLevel)])
+        if (listenersDetached || startupSettled) return
+        resolveStartup([
+          completeCoreStartup(logLevel).catch((error) => {
+            managerLogger.warn('Failed to complete core startup', error)
+          })
+        ])
       })
       .catch(rejectStartup)
   }
@@ -982,7 +1070,7 @@ async function startCoreInternal(detached = false, skipStop = false): Promise<Co
       `Core process detached successfully on ${process.platform}, PID: ${proc.pid}`
     )
     proc.unref()
-    return { readiness: Promise.resolve([new Promise(() => {})]) }
+    return { readiness: Promise.resolve([]) }
   }
 
   const readiness = new Promise<Promise<void>[]>((resolve, reject) => {
@@ -1082,6 +1170,8 @@ function stopCoreProcessAndStreams(
 
   activeTunErrorDispose?.()
   activeTunErrorDispose = null
+  activeCoreListenersDispose?.()
+  activeCoreListenersDispose = null
 
   stopMihomoTraffic()
   stopMihomoConnections()
