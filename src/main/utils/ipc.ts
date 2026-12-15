@@ -67,6 +67,11 @@ import {
   subStorePort
 } from '../resolve/server'
 import {
+  shouldUseSubStoreNativeView,
+  showSubStoreView,
+  hideSubStoreView
+} from '../resolve/substoreView'
+import {
   quitWithoutCore,
   restartCore,
   grantTunPermissions,
@@ -399,6 +404,8 @@ const asyncHandlers: Record<string, AsyncFn> = {
   downloadSubStore,
   subStoreSubs,
   subStoreCollections,
+  shouldUseSubStoreNativeView,
+  showSubStoreView,
   // Theme
   resolveThemes,
   fetchThemes,
@@ -448,6 +455,7 @@ const syncHandlers: Record<string, SyncFn> = {
   platform: () => process.platform,
   subStorePort: () => subStorePort,
   subStoreFrontendPort: () => subStoreFrontendPort,
+  hideSubStoreView,
   updateTrayIconImmediate,
   showMainWindow,
   closeMainWindow,

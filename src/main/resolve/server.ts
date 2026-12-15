@@ -18,7 +18,7 @@ import { DEFAULT_MIHOMO_PORTS, DEFAULT_USE_SUB_STORE } from '../../shared/appCon
 export let pacPort: number
 export let subStorePort: number
 export let subStoreFrontendPort: number
-let subStoreFrontendServer: http.Server
+let subStoreFrontendServer: http.Server | undefined
 let subStoreBackendWorker: Worker
 
 const defaultPacScript = `
@@ -105,12 +105,31 @@ export async function startSubStoreFrontendServer(): Promise<void> {
   app.use((_req, res) => {
     res.sendFile('index.html', { root: frontendDir })
   })
-  subStoreFrontendServer = app.listen(subStoreFrontendPort, subStoreHost)
+  const server = http.createServer(app)
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error): void => {
+      server.removeListener('listening', onListening)
+      reject(err)
+    }
+    const onListening = (): void => {
+      server.removeListener('error', onError)
+      // 监听成功后仍保留 error 监听，防止运行期出错（如网络接口变化）再次崩溃主进程
+      server.on('error', (err) => {
+        proxyLogger.error('SubStore frontend server error', err).catch(() => {})
+      })
+      resolve()
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(subStoreFrontendPort, subStoreHost)
+  })
+  subStoreFrontendServer = server
 }
 
 export async function stopSubStoreFrontendServer(): Promise<void> {
   if (subStoreFrontendServer) {
     subStoreFrontendServer.close()
+    subStoreFrontendServer = undefined
   }
 }
 

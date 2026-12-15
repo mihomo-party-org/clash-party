@@ -142,6 +142,9 @@ const validInvokeChannels = [
   'subStoreFrontendPort',
   'subStoreSubs',
   'subStoreCollections',
+  'shouldUseSubStoreNativeView',
+  'showSubStoreView',
+  'hideSubStoreView',
   // Theme
   'resolveThemes',
   'fetchThemes',

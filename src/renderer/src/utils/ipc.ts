@@ -224,6 +224,12 @@ interface IpcApi {
   subStoreFrontendPort: () => Promise<number>
   subStoreSubs: () => Promise<ISubStoreSub[]>
   subStoreCollections: () => Promise<ISubStoreSub[]>
+  shouldUseSubStoreNativeView: () => Promise<boolean>
+  showSubStoreView: (
+    url: string,
+    bounds: { x: number; y: number; width: number; height: number }
+  ) => Promise<boolean>
+  hideSubStoreView: () => Promise<void>
   // Theme
   resolveThemes: () => Promise<{ key: string; label: string; content: string }[]>
   fetchThemes: () => Promise<void>
@@ -416,6 +422,9 @@ export const {
   subStoreFrontendPort,
   subStoreSubs,
   subStoreCollections,
+  shouldUseSubStoreNativeView,
+  showSubStoreView,
+  hideSubStoreView,
   // Theme
   resolveThemes,
   fetchThemes,
