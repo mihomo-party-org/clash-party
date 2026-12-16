@@ -426,8 +426,25 @@ export const buildContextMenu = async (): Promise<Menu> => {
   return Menu.buildFromTemplate(contextMenu)
 }
 
+// 托盘点击分发：主点击与次级点击（右键）的动作互为镜像，swapTrayClick 时再互换。
+// 配置在每次点击时读取，而不是在 createTray 时捕获一次：捕获的值要等托盘重建
+// （或重启）才更新，设置里改完“交换托盘左右键”当下点击行为却不变（#1907）。
+async function handleTrayClick(secondary: boolean): Promise<void> {
+  let swapTrayClick = false
+  try {
+    swapTrayClick = (await getAppConfig()).swapTrayClick ?? false
+  } catch {
+    // 读取配置失败时按默认方向处理
+  }
+  if (secondary !== swapTrayClick) {
+    await updateTrayMenu()
+  } else {
+    triggerMainWindow()
+  }
+}
+
 export async function createTray(): Promise<void> {
-  const { useDockIcon = true, swapTrayClick = false } = await getAppConfig()
+  const { useDockIcon = true } = await getAppConfig()
   if (process.platform === 'linux') {
     tray = new Tray(pngIcon)
     trayMenu = await buildContextMenu()
@@ -468,45 +485,28 @@ export async function createTray(): Promise<void> {
       tray?.setImage(image)
       await updateTrayToolTip(undefined, undefined, false)
     })
-    // macOS 默认行为：左键显示窗口，右键显示菜单
-    tray?.addListener('click', async () => {
-      if (swapTrayClick) {
-        await updateTrayMenu()
-      } else {
-        triggerMainWindow()
-      }
+    // macOS 默认行为：左键显示窗口，右键显示菜单。Control+左键在 macOS 上与
+    // 右键等价，Electron 把它报成带 ctrlKey 的 click 事件（若系统已经把它转成
+    // right-click 事件，则走下面的右键分支），这里按次级点击处理，菜单因此在
+    // 右键事件到不了应用时（macOS 27 beta，#1907）仍可达。
+    tray?.addListener('click', async (event: Electron.KeyboardEvent) => {
+      await handleTrayClick(event.ctrlKey === true)
     })
     tray?.addListener('right-click', async () => {
-      if (swapTrayClick) {
-        triggerMainWindow()
-      } else {
-        await updateTrayMenu()
-      }
+      await handleTrayClick(true)
     })
   }
   if (process.platform === 'win32') {
     tray?.addListener('click', async () => {
-      if (swapTrayClick) {
-        await updateTrayMenu()
-      } else {
-        triggerMainWindow()
-      }
+      await handleTrayClick(false)
     })
     tray?.addListener('right-click', async () => {
-      if (swapTrayClick) {
-        triggerMainWindow()
-      } else {
-        await updateTrayMenu()
-      }
+      await handleTrayClick(true)
     })
   }
   if (process.platform === 'linux') {
     tray?.addListener('click', async () => {
-      if (swapTrayClick) {
-        await updateTrayMenu()
-      } else {
-        triggerMainWindow()
-      }
+      await handleTrayClick(false)
     })
     // 移除旧监听器防止累积
     ipcMain.removeAllListeners('updateTrayMenu')
