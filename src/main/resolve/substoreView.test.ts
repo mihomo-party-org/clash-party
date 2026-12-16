@@ -26,9 +26,15 @@ interface FakeView {
   setVisible: ReturnType<typeof vi.fn>
 }
 
+interface FakeOwnerWebContents extends EventEmitter {
+  destroyed: boolean
+  isDestroyed: () => boolean
+}
+
 interface FakeWindow extends EventEmitter {
   destroyed: boolean
   isDestroyed: () => boolean
+  webContents: FakeOwnerWebContents
   contentView: {
     addChildView: ReturnType<typeof vi.fn>
     removeChildView: ReturnType<typeof vi.fn>
@@ -106,9 +112,13 @@ function setPlatform(platform: NodeJS.Platform): void {
 }
 
 function createFakeWindow(): FakeWindow {
+  const webContents = new EventEmitter() as FakeOwnerWebContents
+  webContents.destroyed = false
+  webContents.isDestroyed = () => webContents.destroyed
   const win = new EventEmitter() as FakeWindow
   win.destroyed = false
   win.isDestroyed = () => win.destroyed
+  win.webContents = webContents
   win.contentView = { addChildView: vi.fn(), removeChildView: vi.fn() }
   return win
 }
@@ -467,8 +477,10 @@ describe('hideSubStoreView', () => {
     for (let i = 0; i < 3; i++) {
       await showSubStoreView(allowedUrl, defaultBounds)
       expect(win.listenerCount('closed')).toBe(1)
+      expect(win.webContents.listenerCount('did-navigate')).toBe(1)
       hideSubStoreView()
       expect(win.listenerCount('closed')).toBe(0)
+      expect(win.webContents.listenerCount('did-navigate')).toBe(0)
     }
   })
 })
@@ -515,5 +527,32 @@ describe('view lifecycle', () => {
 
     await showSubStoreView(allowedUrl, defaultBounds)
     expect(h.views).toHaveLength(2)
+  })
+
+  it('destroys the mounted view on owner main-frame did-navigate and reloads URL when shown again', async () => {
+    enableWindowsAdmin()
+    const win = createFakeWindow()
+    h.mainWindow = win
+    await expect(showSubStoreView(allowedUrl, defaultBounds)).resolves.toBe(true)
+    const firstView = createdView(0)
+    expect(firstView.webContents.loadURL).toHaveBeenCalledTimes(1)
+    expect(firstView.webContents.loadURL).toHaveBeenCalledWith(allowedUrl)
+    expect(win.webContents.listenerCount('did-navigate')).toBe(1)
+
+    win.webContents.emit('did-navigate', {}, 'http://localhost:5173/')
+
+    expect(win.contentView.removeChildView).toHaveBeenCalledWith(firstView)
+    expect(firstView.webContents.close).toHaveBeenCalledTimes(1)
+    expect(win.listenerCount('closed')).toBe(0)
+    expect(win.webContents.listenerCount('did-navigate')).toBe(0)
+
+    await expect(showSubStoreView(allowedUrl, defaultBounds)).resolves.toBe(true)
+
+    expect(h.views).toHaveLength(2)
+    const secondView = createdView(1)
+    expect(secondView).not.toBe(firstView)
+    expect(win.contentView.addChildView).toHaveBeenLastCalledWith(secondView)
+    expect(secondView.webContents.loadURL).toHaveBeenCalledTimes(1)
+    expect(secondView.webContents.loadURL).toHaveBeenCalledWith(allowedUrl)
   })
 })

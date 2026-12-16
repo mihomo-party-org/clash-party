@@ -117,7 +117,13 @@ import {
   updateTrayIconImmediate
 } from '../resolve/tray'
 import { registerShortcut } from '../resolve/shortcut'
-import { closeMainWindow, mainWindow, showMainWindow, triggerMainWindow } from '../window'
+import {
+  applyMainWindowTitleBarOverlay,
+  closeMainWindow,
+  mainWindow,
+  showMainWindow,
+  triggerMainWindow
+} from '../window'
 import {
   applyTheme,
   fetchThemes,
@@ -267,9 +273,7 @@ async function changeLanguage(lng: string): Promise<void> {
 }
 
 async function setTitleBarOverlay(overlay: Electron.TitleBarOverlayOptions): Promise<void> {
-  if (mainWindow && typeof mainWindow.setTitleBarOverlay === 'function') {
-    mainWindow.setTitleBarOverlay(overlay)
-  }
+  applyMainWindowTitleBarOverlay(overlay)
 }
 
 const asyncHandlers: Record<string, AsyncFn> = {

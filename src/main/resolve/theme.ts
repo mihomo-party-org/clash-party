@@ -72,10 +72,22 @@ export async function writeTheme(theme: string, css: string): Promise<void> {
 
 export async function applyTheme(theme: string): Promise<void> {
   const css = await readTheme(theme)
-  await mainWindow?.webContents.removeInsertedCSS(insertedCSSKeyMain || '')
+  if (insertedCSSKeyMain) {
+    try {
+      await mainWindow?.webContents.removeInsertedCSS(insertedCSSKeyMain)
+    } catch {
+      // ignore stale key after reload/recreate
+    }
+  }
   insertedCSSKeyMain = await mainWindow?.webContents.insertCSS(css)
   try {
-    await floatingWindow?.webContents.removeInsertedCSS(insertedCSSKeyFloating || '')
+    if (insertedCSSKeyFloating) {
+      try {
+        await floatingWindow?.webContents.removeInsertedCSS(insertedCSSKeyFloating)
+      } catch {
+        // ignore stale key after reload/recreate
+      }
+    }
     insertedCSSKeyFloating = await floatingWindow?.webContents.insertCSS(css)
   } catch {
     // ignore

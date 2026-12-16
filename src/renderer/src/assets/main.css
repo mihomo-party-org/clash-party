@@ -283,3 +283,8 @@ body:has([data-open='true'] [role='menu']) .app-drag {
     transition: none;
   }
 }
+
+:where(html, body) {
+  background-color: hsl(var(--heroui-background));
+  color: hsl(var(--heroui-foreground));
+}

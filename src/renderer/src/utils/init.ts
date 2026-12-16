@@ -14,10 +14,21 @@ import { getPlatform, getVersion } from './ipc'
 //   originWarn.call(console, args)
 // }
 
-export let platform: NodeJS.Platform
-export let version: string
+export let platform: NodeJS.Platform =
+  (typeof window !== 'undefined' &&
+    (window.electron?.process?.platform as NodeJS.Platform | undefined)) ||
+  'win32'
+export let version = ''
 
 export async function init(): Promise<void> {
-  platform = await getPlatform()
-  version = await getVersion()
+  try {
+    platform = await getPlatform()
+  } catch (err) {
+    console.error('Failed to get platform:', err)
+  }
+  try {
+    version = await getVersion()
+  } catch (err) {
+    console.error('Failed to get version:', err)
+  }
 }

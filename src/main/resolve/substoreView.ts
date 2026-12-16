@@ -17,6 +17,7 @@ export type SubStoreViewBounds = {
 let view: WebContentsView | null = null
 let viewOwnerWindow: BrowserWindow | null = null
 let ownerClosedListener: (() => void) | null = null
+let ownerMainNavigateListener: (() => void) | null = null
 let loadedUrl = ''
 let viewGeneration = 0
 
@@ -54,13 +55,20 @@ function destroySubStoreView(): void {
   const currentView = view
   const owner = viewOwnerWindow
   const closedListener = ownerClosedListener
+  const mainNavigateListener = ownerMainNavigateListener
   view = null
   viewOwnerWindow = null
   ownerClosedListener = null
+  ownerMainNavigateListener = null
   loadedUrl = ''
 
-  if (owner && closedListener && !owner.isDestroyed()) {
-    owner.removeListener('closed', closedListener)
+  if (owner && !owner.isDestroyed()) {
+    if (closedListener) {
+      owner.removeListener('closed', closedListener)
+    }
+    if (mainNavigateListener && owner.webContents && !owner.webContents.isDestroyed?.()) {
+      owner.webContents.removeListener('did-navigate', mainNavigateListener)
+    }
   }
   if (!currentView) return
 
@@ -92,8 +100,15 @@ function createSubStoreView(owner: BrowserWindow): WebContentsView {
       destroySubStoreView()
     }
   }
+  const onOwnerMainNavigate = (): void => {
+    if (viewOwnerWindow === owner) {
+      destroySubStoreView()
+    }
+  }
   ownerClosedListener = onOwnerClosed
+  ownerMainNavigateListener = onOwnerMainNavigate
   owner.once('closed', onOwnerClosed)
+  owner.webContents?.on('did-navigate', onOwnerMainNavigate)
 
   newView.webContents.on('will-navigate', (event) => {
     if (view !== newView) return

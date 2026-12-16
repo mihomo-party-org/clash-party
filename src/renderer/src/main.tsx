@@ -20,12 +20,16 @@ import { ToastProvider } from './components/base/toast'
 import './i18n'
 
 let F12Count = 0
+let bootstrapped = false
 
 if (!window.location.hash) {
   window.history.replaceState(null, '', '#/proxies')
 }
 
-init().then(() => {
+function bootstrapRenderer(): void {
+  if (bootstrapped) return
+  bootstrapped = true
+
   document.addEventListener('keydown', (e) => {
     if (platform !== 'darwin' && e.ctrlKey && e.key === 'q') {
       e.preventDefault()
@@ -77,4 +81,8 @@ init().then(() => {
       </HeroUIProvider>
     </React.StrictMode>
   )
-})
+}
+
+init()
+  .catch((err) => console.error('Renderer init failed:', err))
+  .finally(bootstrapRenderer)

@@ -8,6 +8,19 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data:; frame-src http://127.0.0.1:*;"
     />
+    <style>
+      :where(html, body) {
+        margin: 0;
+        background-color: #ffffff;
+        color: #11181c;
+      }
+      @media (prefers-color-scheme: dark) {
+        :where(html, body) {
+          background-color: #000000;
+          color: #ecedee;
+        }
+      }
+    </style>
   </head>
 
   <body>

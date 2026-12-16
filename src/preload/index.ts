@@ -300,6 +300,236 @@ const api = {
   webUtils: webUtils
 }
 
+const MAIN_WINDOW_HEALTH_PROBE_CHANNEL = 'mainWindowHealthProbe'
+const MAIN_WINDOW_HEALTH_REPORT_CHANNEL = 'mainWindowHealthReport'
+const DEFAULT_STALL_TIMEOUT_MS = 650
+const DEFAULT_EMPTY_ROOT_RECHECK_MS = 250
+
+export interface MainWindowHealthReport {
+  probeId: number
+  status: 'healthy' | 'empty-root' | 'raf-stalled' | 'skipped-hidden'
+  hasRootContent: boolean
+}
+
+type HealthProbeIpcListener = (_event: unknown, payload: unknown) => void
+
+export interface MainWindowHealthProbeIpc {
+  on: (channel: string, listener: HealthProbeIpcListener) => unknown
+  removeListener?: (channel: string, listener: HealthProbeIpcListener) => unknown
+  off?: (channel: string, listener: HealthProbeIpcListener) => unknown
+  send: (channel: string, report: MainWindowHealthReport) => unknown
+}
+
+export interface MainWindowHealthProbeWindow {
+  requestAnimationFrame: (callback: () => void) => number
+  cancelAnimationFrame: (handle: number) => void
+}
+
+export interface MainWindowHealthProbeDocument {
+  readonly visibilityState?: string
+  readonly hidden?: boolean
+  getElementById: (elementId: string) => { readonly childElementCount: number } | null | undefined
+  addEventListener: (type: 'visibilitychange', listener: () => void) => unknown
+  removeEventListener: (type: 'visibilitychange', listener: () => void) => unknown
+}
+
+export interface MainWindowHealthProbeEnv {
+  ipcRenderer?: MainWindowHealthProbeIpc
+  window?: MainWindowHealthProbeWindow
+  document?: MainWindowHealthProbeDocument
+  stallTimeoutMs?: number
+  emptyRootRecheckMs?: number
+}
+
+function isHealthProbePayload(payload: unknown): payload is { probeId: number } {
+  return (
+    typeof payload === 'object' &&
+    payload !== null &&
+    typeof (payload as { probeId?: unknown }).probeId === 'number' &&
+    Number.isFinite((payload as { probeId: number }).probeId)
+  )
+}
+
+// 私有合成帧 + DOM 挂载健康探针：仅在 preload 内部直连原生 ipcRenderer，不暴露给渲染层白名单。
+export function installMainWindowHealthProbe(env?: MainWindowHealthProbeEnv): () => void {
+  const ipc: MainWindowHealthProbeIpc | undefined = env?.ipcRenderer ?? ipcRenderer
+  const win: MainWindowHealthProbeWindow | undefined =
+    env?.window ?? (typeof window !== 'undefined' ? window : undefined)
+  const doc: MainWindowHealthProbeDocument | undefined =
+    env?.document ?? (typeof document !== 'undefined' ? document : undefined)
+
+  if (!ipc || typeof ipc.on !== 'function' || typeof ipc.send !== 'function' || !win || !doc) {
+    return () => {}
+  }
+
+  const stallTimeoutMs = env?.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
+  const emptyRootRecheckMs = env?.emptyRootRecheckMs ?? DEFAULT_EMPTY_ROOT_RECHECK_MS
+
+  const isDocumentHidden = (): boolean => {
+    return doc.visibilityState === 'hidden' || doc.hidden === true
+  }
+
+  const hasMountedRoot = (): boolean => {
+    const root = doc.getElementById('root')
+    return Boolean(root && root.childElementCount > 0)
+  }
+
+  let cancelActiveProbe: (() => void) | null = null
+
+  const onProbe: HealthProbeIpcListener = (_event, payload) => {
+    if (!isHealthProbePayload(payload)) {
+      return
+    }
+
+    const { probeId } = payload
+
+    if (cancelActiveProbe) {
+      cancelActiveProbe()
+      cancelActiveProbe = null
+    }
+
+    if (isDocumentHidden()) {
+      ipc.send(MAIN_WINDOW_HEALTH_REPORT_CHANNEL, {
+        probeId,
+        status: 'skipped-hidden',
+        hasRootContent: hasMountedRoot()
+      })
+      return
+    }
+
+    let settled = false
+    let raf1Id: number | null = null
+    let raf2Id: number | null = null
+    let stallTimer: ReturnType<typeof setTimeout> | null = null
+    let recheckTimer: ReturnType<typeof setTimeout> | null = null
+    let listeningVisibility = false
+
+    const onVisibilityChange = (): void => {
+      if (settled) return
+      if (isDocumentHidden()) {
+        finish('skipped-hidden', hasMountedRoot())
+      }
+    }
+
+    const cleanup = (): void => {
+      if (settled) return
+      settled = true
+      if (raf1Id !== null) {
+        win.cancelAnimationFrame(raf1Id)
+        raf1Id = null
+      }
+      if (raf2Id !== null) {
+        win.cancelAnimationFrame(raf2Id)
+        raf2Id = null
+      }
+      if (stallTimer !== null) {
+        clearTimeout(stallTimer)
+        stallTimer = null
+      }
+      if (recheckTimer !== null) {
+        clearTimeout(recheckTimer)
+        recheckTimer = null
+      }
+      if (listeningVisibility) {
+        listeningVisibility = false
+        doc.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+      if (cancelActiveProbe === cleanup) {
+        cancelActiveProbe = null
+      }
+    }
+
+    const finish = (status: MainWindowHealthReport['status'], hasRootContent: boolean): void => {
+      if (settled) return
+      cleanup()
+      ipc.send(MAIN_WINDOW_HEALTH_REPORT_CHANNEL, {
+        probeId,
+        status,
+        hasRootContent
+      })
+    }
+
+    cancelActiveProbe = cleanup
+    doc.addEventListener('visibilitychange', onVisibilityChange)
+    listeningVisibility = true
+
+    stallTimer = setTimeout(() => {
+      stallTimer = null
+      if (settled) return
+      finish(isDocumentHidden() ? 'skipped-hidden' : 'raf-stalled', hasMountedRoot())
+    }, stallTimeoutMs)
+
+    const firstRafId = win.requestAnimationFrame(() => {
+      raf1Id = null
+      if (settled) return
+      if (isDocumentHidden()) {
+        finish('skipped-hidden', hasMountedRoot())
+        return
+      }
+
+      const secondRafId = win.requestAnimationFrame(() => {
+        raf2Id = null
+        if (settled) return
+
+        if (stallTimer !== null) {
+          clearTimeout(stallTimer)
+          stallTimer = null
+        }
+
+        if (isDocumentHidden()) {
+          finish('skipped-hidden', hasMountedRoot())
+          return
+        }
+
+        if (hasMountedRoot()) {
+          finish('healthy', true)
+          return
+        }
+
+        recheckTimer = setTimeout(() => {
+          recheckTimer = null
+          if (settled) return
+          if (isDocumentHidden()) {
+            finish('skipped-hidden', hasMountedRoot())
+            return
+          }
+          if (hasMountedRoot()) {
+            finish('healthy', true)
+            return
+          }
+          finish('empty-root', false)
+        }, emptyRootRecheckMs)
+      })
+
+      if (!settled) {
+        raf2Id = secondRafId
+      }
+    })
+
+    if (!settled) {
+      raf1Id = firstRafId
+    }
+  }
+
+  ipc.on(MAIN_WINDOW_HEALTH_PROBE_CHANNEL, onProbe)
+
+  return () => {
+    if (cancelActiveProbe) {
+      cancelActiveProbe()
+      cancelActiveProbe = null
+    }
+    if (typeof ipc.removeListener === 'function') {
+      ipc.removeListener(MAIN_WINDOW_HEALTH_PROBE_CHANNEL, onProbe)
+    } else if (typeof ipc.off === 'function') {
+      ipc.off(MAIN_WINDOW_HEALTH_PROBE_CHANNEL, onProbe)
+    }
+  }
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  installMainWindowHealthProbe()
+}
+
 if (process.contextIsolated) {
   try {
     contextBridge.exposeInMainWorld('electron', electronAPI)
@@ -307,7 +537,7 @@ if (process.contextIsolated) {
   } catch (error) {
     console.error(error)
   }
-} else {
+} else if (typeof window !== 'undefined') {
   // @ts-ignore (define in dts)
   window.electron = electronAPI
   // @ts-ignore (define in dts)

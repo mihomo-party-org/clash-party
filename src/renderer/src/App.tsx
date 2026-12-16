@@ -27,6 +27,14 @@ export { getDriver }
 const siderHoverOpenDelay = 1000
 const siderHoverCloseDelay = 400
 
+const isTransparentColor = (color: string | undefined): boolean => {
+  const normalized = color?.trim().toLowerCase()
+  if (!normalized || normalized === 'transparent' || normalized === 'rgba(0, 0, 0, 0)') {
+    return true
+  }
+  return /^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(normalized)
+}
+
 const siderCardsPromise = import('@renderer/components/sider/sider-cards')
 const SiderCards = lazy(() => siderCardsPromise)
 
@@ -90,7 +98,7 @@ const App: React.FC = () => {
     }
   }
   useDeferredRoutePreload()
-  const { setTheme, systemTheme } = useTheme()
+  const { setTheme, systemTheme, resolvedTheme } = useTheme()
   const navigate: NavigateFunction = useNavigate()
   const location = useLocation()
   const page = useRoutes(routes)
@@ -104,18 +112,62 @@ const App: React.FC = () => {
     return unsubscribe
   }, [navigate])
 
+  const titlebarRafRef = useRef<number | undefined>(undefined)
+  const resolvedThemeRef = useRef(resolvedTheme)
+
   const setTitlebar = useCallback((): void => {
+    if (titlebarRafRef.current !== undefined) {
+      window.cancelAnimationFrame(titlebarRafRef.current)
+      titlebarRafRef.current = undefined
+    }
     if (!useWindowFrame && platform !== 'darwin') {
-      const options = { height: 47 } as TitleBarOverlayOptions
-      try {
-        options.color = window.getComputedStyle(document.documentElement).backgroundColor
-        options.symbolColor = window.getComputedStyle(document.documentElement).color
-        setTitleBarOverlay(options)
-      } catch {
-        // ignore
-      }
+      titlebarRafRef.current = window.requestAnimationFrame(() => {
+        titlebarRafRef.current = undefined
+        const options = { height: 47 } as TitleBarOverlayOptions
+        try {
+          const rootStyle = window.getComputedStyle(document.documentElement)
+          const bodyStyle = document.body ? window.getComputedStyle(document.body) : null
+          const rootClassList = document.documentElement.classList
+          const isDark = rootClassList.contains('dark')
+            ? true
+            : rootClassList.contains('light')
+              ? false
+              : resolvedThemeRef.current === 'dark'
+
+          let backgroundColor = rootStyle.backgroundColor
+          if (isTransparentColor(backgroundColor)) {
+            backgroundColor = bodyStyle?.backgroundColor ?? ''
+          }
+          if (isTransparentColor(backgroundColor)) {
+            backgroundColor = isDark ? '#000000' : '#ffffff'
+          }
+
+          let symbolColor = rootStyle.color
+          if (isTransparentColor(symbolColor)) {
+            symbolColor = bodyStyle?.color ?? ''
+          }
+          if (isTransparentColor(symbolColor)) {
+            symbolColor = isDark ? '#ecedee' : '#11181c'
+          }
+
+          options.color = backgroundColor
+          options.symbolColor = symbolColor
+          setTitleBarOverlay(options)
+        } catch {
+          // ignore
+        }
+      })
     }
   }, [useWindowFrame])
+
+  useEffect(() => {
+    return (): void => {
+      if (titlebarRafRef.current !== undefined) {
+        window.cancelAnimationFrame(titlebarRafRef.current)
+        titlebarRafRef.current = undefined
+      }
+    }
+  }, [])
 
   useEffect(() => {
     setSiderWidthValue(siderWidth)
@@ -166,10 +218,37 @@ const App: React.FC = () => {
   }, [appTheme, systemTheme, setTheme, setTitlebar])
 
   useEffect(() => {
-    applyTheme(customTheme || 'default.css').then(() => {
-      setTitlebar()
-    })
+    resolvedThemeRef.current = resolvedTheme
+    setTitlebar()
+  }, [resolvedTheme, setTitlebar])
+
+  useEffect(() => {
+    let cancelled = false
+    applyTheme(customTheme || 'default.css')
+      .then(() => {
+        if (!cancelled) {
+          setTitlebar()
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTitlebar()
+        }
+      })
+    return (): void => {
+      cancelled = true
+    }
   }, [customTheme, setTitlebar])
+
+  useEffect(() => {
+    const handleVisibilityChange = (): void => {
+      if (!document.hidden) {
+        setTitlebar()
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return (): void => document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }, [setTitlebar])
 
   useEffect(() => {
     window.addEventListener('mouseup', onResizeEnd)
