@@ -1145,6 +1145,56 @@ describe('system session/GPU/display monitors & preload dual-rAF health probe L1
     expect(getMainWindowRecoveryState().activeProbeId).not.toBeNull()
   })
 
+  it('bounds main-frame loading wait to 5000ms so a permanently stalled L2 reload escalates to L3 rebuild and mid-probe navigation is not dropped', async () => {
+    const firstWin = await createReadyVisibleWindow()
+    markInitialRendererReady()
+
+    // 场景 A：探针发出后中途发生主框架导航（loadingMainFrame 变 true），1500ms 到期时不丢弃恢复而是转入有界加载等待
+    scheduleWindowHealthProbe(getActiveMainWindow(), 'mid-probe-nav')
+    expect(getMainWindowRecoveryState().activeProbeId).not.toBeNull()
+    firstWin.webContents.send.mockClear()
+    firstWin.webContents.reload.mockClear()
+    firstWin.webContents.loadingMainFrame = true
+
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(firstWin.webContents.reload).not.toHaveBeenCalled()
+    expect(getMainWindowRecoveryState().activeProbeId).toBeNull()
+
+    // 导航在有界等待期内完成 -> 50ms 后补发新探针
+    await vi.advanceTimersByTimeAsync(1000)
+    firstWin.webContents.loadingMainFrame = false
+    firstWin.webContents.emit('did-finish-load')
+    await vi.advanceTimersByTimeAsync(50)
+    expect(firstWin.webContents.send).toHaveBeenCalledTimes(1)
+    const resumedProbeId = getMainWindowRecoveryState().activeProbeId
+    expect(resumedProbeId).not.toBeNull()
+
+    // 场景 B：进入 L2 reload 后导航永久挂死（loadingMainFrame 恒为 true 且无 rendererFirstContentReady / did-finish-load）
+    if (resumedProbeId !== null) {
+      emitHealthReport(firstWin, resumedProbeId, 'empty-root', false)
+    }
+    expect(getMainWindowRecoveryState().recoveryStage).toBe(2)
+    expect(firstWin.webContents.reload).toHaveBeenCalledTimes(1)
+    firstWin.webContents.loadingMainFrame = true
+
+    // waitForInitialContent 5000ms 兜底超时 + 250ms l2-verify 调度延迟
+    await vi.advanceTimersByTimeAsync(5250)
+    expect(firstWin.destroy).not.toHaveBeenCalled()
+
+    // 有界加载等待 5000ms 到期前 1ms 仍等待，到期时升级至 L3 销毁旧窗口并重建新窗口
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(firstWin.destroy).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await flushMicrotasks()
+
+    expect(firstWin.destroy).toHaveBeenCalledTimes(1)
+    const rebuiltWin = getLatestWindow()
+    expect(rebuiltWin).not.toBe(firstWin)
+    emitFirstContentReady(rebuiltWin)
+    await flushMicrotasks()
+    expect(rebuiltWin.show).toHaveBeenCalledTimes(1)
+  })
+
   it('gates showMainWindow() behind rendererFirstContentReady when hidden window has crashed or has an in-flight L2 reload', async () => {
     const win = await createReadyVisibleWindow()
     markInitialRendererReady()

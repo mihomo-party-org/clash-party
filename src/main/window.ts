@@ -55,6 +55,7 @@ const MAIN_FRAME_RETRY_BASE_DELAY_MS = 300
 
 const DISPLAY_CHANGE_DEBOUNCE_MS = 200
 const HEALTH_PROBE_TIMEOUT_MS = 1500
+const MAIN_FRAME_LOAD_WAIT_TIMEOUT_MS = 5000
 const HEALTH_PROBE_POST_LOAD_DELAY_MS = 50
 const L1_REPROBE_DELAY_MS = 350
 const L2_REPROBE_DELAY_MS = 250
@@ -98,6 +99,7 @@ interface ActiveHealthProbe {
   probeId: number | null
   window: BrowserWindow
   reason: string
+  loadWaitDeadline: number | null
   delayTimer: NodeJS.Timeout | null
   timeoutTimer: NodeJS.Timeout | null
   finishLoadListener: (() => void) | null
@@ -539,11 +541,79 @@ export function scheduleWindowHealthProbe(
     probeId: null,
     window,
     reason,
+    loadWaitDeadline: null,
     delayTimer: null,
     timeoutTimer: null,
     finishLoadListener: null
   }
   activeProbe = probe
+
+  const detachFinishLoadListener = (): void => {
+    if (!probe.finishLoadListener) return
+    const listener = probe.finishLoadListener
+    probe.finishLoadListener = null
+    if (!window.isDestroyed() && !window.webContents.isDestroyed?.()) {
+      if (typeof window.webContents.off === 'function') {
+        window.webContents.off('did-finish-load', listener)
+      } else if (typeof window.webContents.removeListener === 'function') {
+        window.webContents.removeListener('did-finish-load', listener)
+      }
+    }
+  }
+
+  const waitForMainFrameLoadBeforeProbe = (): void => {
+    if (activeProbe !== probe) return
+    if (!canProbeWindow(window)) {
+      cancelActiveHealthProbe()
+      return
+    }
+
+    const now = Date.now()
+    if (probe.loadWaitDeadline === null) {
+      probe.loadWaitDeadline = now + MAIN_FRAME_LOAD_WAIT_TIMEOUT_MS
+    }
+    const remainingMs = probe.loadWaitDeadline - now
+    if (remainingMs <= 0) {
+      cancelActiveHealthProbe()
+      if (!canProbeWindow(window)) return
+      handleWindowHealthOutcome(window, 'ipc-timeout', false, probe.reason)
+      return
+    }
+
+    detachFinishLoadListener()
+    if (probe.timeoutTimer) {
+      clearTimeout(probe.timeoutTimer)
+      probe.timeoutTimer = null
+    }
+
+    const onFinishLoad = (): void => {
+      if (activeProbe !== probe) return
+      detachFinishLoadListener()
+      if (probe.timeoutTimer) {
+        clearTimeout(probe.timeoutTimer)
+        probe.timeoutTimer = null
+      }
+      probe.delayTimer = setTimeout(dispatchProbe, HEALTH_PROBE_POST_LOAD_DELAY_MS)
+    }
+
+    probe.finishLoadListener = onFinishLoad
+    window.webContents.on('did-finish-load', onFinishLoad)
+    probe.timeoutTimer = setTimeout(() => {
+      if (activeProbe !== probe) return
+      probe.timeoutTimer = null
+      detachFinishLoadListener()
+      if (!canProbeWindow(window)) {
+        cancelActiveHealthProbe()
+        return
+      }
+      if (!window.webContents.isLoadingMainFrame?.()) {
+        dispatchProbe()
+        return
+      }
+      activeProbe = null
+      handleWindowHealthOutcome(window, 'ipc-timeout', false, probe.reason)
+    }, remainingMs)
+  }
 
   const dispatchProbe = (): void => {
     if (activeProbe !== probe) return
@@ -554,29 +624,26 @@ export function scheduleWindowHealthProbe(
     }
 
     if (window.webContents.isLoadingMainFrame?.()) {
-      const onFinishLoad = (): void => {
-        if (activeProbe !== probe) return
-        if (typeof window.webContents.off === 'function') {
-          window.webContents.off('did-finish-load', onFinishLoad)
-        } else if (typeof window.webContents.removeListener === 'function') {
-          window.webContents.removeListener('did-finish-load', onFinishLoad)
-        }
-        probe.finishLoadListener = null
-        probe.delayTimer = setTimeout(dispatchProbe, HEALTH_PROBE_POST_LOAD_DELAY_MS)
-      }
-      probe.finishLoadListener = onFinishLoad
-      window.webContents.on('did-finish-load', onFinishLoad)
+      waitForMainFrameLoadBeforeProbe()
       return
     }
 
+    probe.loadWaitDeadline = null
     const probeId = ++nextProbeId
     probe.probeId = probeId
     probe.timeoutTimer = setTimeout(() => {
       if (activeProbe !== probe) return
-      activeProbe = null
-      if (!canProbeWindow(window) || window.webContents.isLoadingMainFrame?.()) {
+      probe.timeoutTimer = null
+      if (!canProbeWindow(window)) {
+        cancelActiveHealthProbe()
         return
       }
+      if (window.webContents.isLoadingMainFrame?.()) {
+        probe.probeId = null
+        waitForMainFrameLoadBeforeProbe()
+        return
+      }
+      activeProbe = null
       handleWindowHealthOutcome(window, 'ipc-timeout', false, probe.reason)
     }, HEALTH_PROBE_TIMEOUT_MS)
 
