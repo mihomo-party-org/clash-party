@@ -439,6 +439,28 @@ describe('core startup readiness', () => {
     expect(coreProcs[0].stdout.listenerCount('data')).toBe(1)
   })
 
+  it('waits for a cancelled startup to exit before spawning a replacement', async () => {
+    const { startCore, restartCore } = await import('./manager')
+    const starting = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    const previous = coreProcs[0]
+    previous.kill = () => {
+      previous.killed = true
+      return true
+    }
+    const cancelled = expect(starting).rejects.toThrow('cancelled by a stop request')
+    const restarting = restartCore()
+    await cancelled
+    await settleMicrotasks()
+    expect(previous.killed).toBe(true)
+    expect(coreProcs).toHaveLength(1)
+
+    previous.exitCode = 0
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(2))
+    emitApiReady(coreProcs[1])
+    await restarting
+  })
+
   it('settles startup cleanly when stopCore cancels it before provider readiness', async () => {
     const { startCore, stopCore } = await import('./manager')
     const ready = startCore()

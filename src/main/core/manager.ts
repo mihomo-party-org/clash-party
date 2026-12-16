@@ -586,7 +586,7 @@ async function prepareCore(detached: boolean, skipStop = false): Promise<CoreCon
   if (testProfileOnStart) {
     await checkProfile(current, core, diffWorkDir, ageSecretKey)
   }
-  if (!skipStop && hasCoreProcess()) {
+  if (!skipStop && child) {
     await stopCoreInternal()
   }
   await cleanupSocketFile()
@@ -828,16 +828,16 @@ function setupCoreListeners(
     resolve(value)
   }
 
-  const rejectStartup = (reason: unknown): void => {
+  const rejectStartup = (reason: unknown, stopping = false): void => {
     if (startupSettled) return
     startupSettled = true
     if (startupTimer) clearTimeout(startupTimer)
     detachStdoutListeners()
     hookWaiter?.dispose()
-    if (child === proc) {
-      child = null
-      proc.kill('SIGTERM')
-      stopCoreProcessWatchdog(proc.pid)
+    if (!stopping && child === proc) {
+      void runCoreOperation(async () => {
+        if (child === proc) await stopCoreInternal(false, 'SIGTERM')
+      }).catch((error) => managerLogger.error('Failed to stop core after startup failure', error))
     }
     reject(reason)
   }
@@ -1028,7 +1028,7 @@ function setupCoreListeners(
       .catch(rejectStartup)
   }
 
-  cancelActiveStartup = (reason) => rejectStartup(reason)
+  cancelActiveStartup = (reason) => rejectStartup(reason, true)
 }
 
 interface CoreStartAttempt {
@@ -1106,7 +1106,7 @@ export function startCoreForStartup(): Promise<Promise<void>[]> {
   return queueCoreStart()
 }
 
-async function stopCoreInternal(force = false, cancelStartup = true): Promise<void> {
+async function stopCoreInternal(force = false, signal: NodeJS.Signals = 'SIGINT'): Promise<void> {
   if (!force && process.platform === 'darwin') {
     try {
       await recoverDNS()
@@ -1115,40 +1115,29 @@ async function stopCoreInternal(force = false, cancelStartup = true): Promise<vo
     }
   }
 
-  const stoppedChild = stopCoreProcessAndStreams(cancelStartup)
-
+  const stoppedChild = stopCoreProcessAndStreams(signal)
   try {
     await ensureCoreProcessExited(stoppedChild)
-  } catch (error) {
-    managerLogger.error(
-      `Core PID ${stoppedChild?.pid ?? 'unknown'} refused to exit within ${coreShutdownTimeout}ms`,
-      error
-    )
+  } finally {
+    await cleanupStoppedCoreResources()
   }
-
-  await cleanupStoppedCoreResources()
 }
 
-function stopCoreProcessAndStreams(
-  cancelStartup = true,
-  keepWatchdog = false
-): ChildProcess | null {
-  if (cancelStartup) {
-    cancelActiveStartup?.(new Error('Core startup was cancelled by a stop request'))
-    cancelActiveStartup = null
-  }
+function stopCoreProcessAndStreams(signal: NodeJS.Signals): ChildProcess | null {
   const stoppedChild = child
-  if (child) {
-    child.removeAllListeners()
+  cancelActiveStartup?.(new Error('Core startup was cancelled by a stop request'))
+  cancelActiveStartup = null
+  if (stoppedChild) {
+    stoppedChild.removeAllListeners()
     try {
-      child.kill('SIGINT')
+      stoppedChild.kill(signal)
     } catch (error) {
-      managerLogger.warn(`Failed to send SIGINT to core PID ${child.pid ?? 'unknown'}`, error)
+      managerLogger.warn(
+        `Failed to send ${signal} to core PID ${stoppedChild.pid ?? 'unknown'}`,
+        error
+      )
     }
-    child = null
   }
-
-  if (!keepWatchdog) stopCoreProcessWatchdog()
 
   activeTunErrorDispose?.()
   activeTunErrorDispose = null
@@ -1189,12 +1178,12 @@ export async function stopCore(force = false): Promise<void> {
 export async function stopCoreForExit(): Promise<void> {
   coreOperationPhase = 'shutting-down'
   cancelAutomaticRestart()
-  const stoppedChild = stopCoreProcessAndStreams(true, true)
+  const stoppedChild = stopCoreProcessAndStreams('SIGINT')
   await Promise.allSettled([
     recoverDNS({ force: true, timeout: 750 }),
     cleanupStoppedCoreResources(),
     // 确认退出后才撤 watchdog；确认失败时留着它，让它在主进程退出时补 kill -9。
-    ensureCoreProcessExited(stoppedChild).then(() => stopCoreProcessWatchdog(stoppedChild?.pid))
+    ensureCoreProcessExited(stoppedChild)
   ])
 }
 
@@ -1202,7 +1191,14 @@ setStopCoreBeforeAdminRestart(stopCore)
 
 async function ensureCoreProcessExited(proc: ChildProcess | null): Promise<void> {
   if (!proc) return
+  if (proc.pid) await waitForCoreProcessExit(proc)
+  if (child === proc) {
+    child = null
+    stopCoreProcessWatchdog(proc.pid)
+  }
+}
 
+async function waitForCoreProcessExit(proc: ChildProcess): Promise<void> {
   const waitForExit = async (): Promise<boolean> => {
     const deadline = Date.now() + coreShutdownTimeout
     while (proc.exitCode === null && proc.signalCode === null && Date.now() < deadline) {
@@ -1212,7 +1208,7 @@ async function ensureCoreProcessExited(proc: ChildProcess | null): Promise<void>
   }
 
   if (await waitForExit()) return
-  managerLogger.warn(`Core PID ${proc.pid ?? 'unknown'} did not exit after SIGINT; sending SIGKILL`)
+  managerLogger.warn(`Core PID ${proc.pid ?? 'unknown'} did not exit; sending SIGKILL`)
   proc.kill('SIGKILL')
   if (!(await waitForExit())) {
     throw new Error(`Core PID ${proc.pid ?? 'unknown'} is still running after SIGKILL`)
