@@ -1,5 +1,7 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { globalAgent } from 'https'
 import { tmpdir } from 'os'
+import { createSecureContext } from 'tls'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addProfileUpdater } from '../core/profileUpdater'
@@ -455,6 +457,32 @@ describe('custom profile homepage', () => {
       await expect(createProfile({ ...original, customHome })).rejects.toThrow()
       expect(await getProfileItem('remote')).toEqual(original)
       expect(mocks.axiosGet).not.toHaveBeenCalled()
+    }
+  )
+})
+
+describe('subscription TLS', () => {
+  it.each([false, true])(
+    'offers hybrid and classic groups for metadata and downloads (proxy: %s)',
+    async (useProxy) => {
+      const item = { url: 'https://example.test/sub', useProxy, substore: false }
+      await getProfileImportInfo(item)
+      await createProfile({ ...item, id: 'remote', type: 'remote' })
+
+      const agent = mocks.axiosHead.mock.calls[0][1].httpsAgent
+      expect(mocks.axiosGet).toHaveBeenCalledTimes(2)
+      for (const [, options] of mocks.axiosGet.mock.calls) {
+        expect(options.httpsAgent).toBe(agent)
+      }
+
+      // Some Node versions used for development don't support the hybrid group yet.
+      if (!agent) {
+        expect(() => createSecureContext({ ecdhCurve: 'X25519MLKEM768' })).toThrow()
+        return
+      }
+      expect(agent).not.toBe(globalAgent)
+      expect(agent.options.ecdhCurve).toBe('X25519MLKEM768:X25519:P-256:P-384')
+      expect(agent.options.rejectUnauthorized).not.toBe(false)
     }
   )
 })
