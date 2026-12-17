@@ -34,6 +34,7 @@ type Mode = 'form' | 'import-link' | 'import-yaml'
 
 interface Props {
   name?: string
+  profileId?: string
   onClose: () => void
   onSaved: () => void
 }
@@ -51,7 +52,7 @@ const filledPaths = (node: LocalObject, type: string): string[] => {
     .map((entry) => entry.path)
 }
 
-const NodeModal: React.FC<Props> = ({ name, onClose, onSaved }) => {
+const NodeModal: React.FC<Props> = ({ name, profileId, onClose, onSaved }) => {
   const [data, setData] = useState<LocalObject>()
   const [mode, setMode] = useState<Mode>('form')
   const [values, setValues] = useState<LocalObject>({})
@@ -62,7 +63,7 @@ const NodeModal: React.FC<Props> = ({ name, onClose, onSaved }) => {
 
   useEffect(() => {
     let active = true
-    getLocalNode(name)
+    getLocalNode(name, profileId)
       .then((next) => {
         if (!active) return
         setData(next)
@@ -75,7 +76,7 @@ const NodeModal: React.FC<Props> = ({ name, onClose, onSaved }) => {
     return () => {
       active = false
     }
-  }, [name])
+  }, [name, profileId])
 
   const type = nodeType(values)
   const typeOptions = Object.values(LOCAL_NODE_PROTOCOLS)
@@ -126,8 +127,8 @@ const NodeModal: React.FC<Props> = ({ name, onClose, onSaved }) => {
     setError('')
     try {
       const node: LocalObject = { ...values, name: String(values.name ?? '').trim(), type }
-      if (name === undefined) await createLocalNodes([node])
-      else await saveLocalNode(name, node, data)
+      if (name === undefined) await createLocalNodes([node], profileId)
+      else await saveLocalNode(name, node, data, profileId)
       onSaved()
       onClose()
     } catch (reason) {
@@ -185,6 +186,7 @@ const NodeModal: React.FC<Props> = ({ name, onClose, onSaved }) => {
               <NodeImport
                 key={mode}
                 mode={mode}
+                profileId={profileId}
                 onParsed={applyParsed}
                 onImported={() => {
                   onSaved()

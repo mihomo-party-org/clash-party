@@ -18,7 +18,6 @@ import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
   exportLocalConfig,
-  getProfileConfig,
   getProfileStr,
   openFile,
   setProfileStr,
@@ -26,7 +25,6 @@ import {
 } from '@renderer/utils/ipc'
 import { showError } from '@renderer/utils/error-display'
 import { toast } from '@renderer/components/base/toast'
-import { useProfileConfig } from '@renderer/hooks/use-profile-config'
 import { useTranslation } from 'react-i18next'
 import BaseConfirmModal from '../base/base-confirm-modal'
 import LocalNodes from '../local/local-nodes'
@@ -42,8 +40,8 @@ interface Props {
   info: IProfileItem
   isCurrent: boolean
   source?: LocalSource
-  addProfileItem: (item: Partial<IProfileItem>) => Promise<void>
-  removeProfileItem: (id: string) => Promise<void>
+  addProfileItem: (item: Partial<IProfileItem>) => Promise<boolean | void>
+  removeProfileItem: (id: string) => Promise<boolean | void>
   mutateProfileConfig: () => void
   onPress?: () => Promise<void>
 }
@@ -57,7 +55,6 @@ interface MenuItem {
 }
 const ProfileItem: React.FC<Props> = (props) => {
   const { t } = useTranslation()
-  const { changeCurrentProfile } = useProfileConfig()
   const {
     info,
     source,
@@ -215,20 +212,12 @@ const ProfileItem: React.FC<Props> = (props) => {
         break
       }
       case 'local-nodes': {
-        if (!isCurrent) {
-          await changeCurrentProfile(info.id)
-          if ((await getProfileConfig()).current !== info.id) break
-        }
         setOpenLocalNodes(true)
         break
       }
       case 'local-export': {
         try {
-          if (!isCurrent) {
-            await changeCurrentProfile(info.id)
-            if ((await getProfileConfig()).current !== info.id) break
-          }
-          const result = await exportLocalConfig()
+          const result = await exportLocalConfig(info.id)
           if (result.path) toast.success(result.path)
           else if (result.errors.length) toast.error(result.errors.join('\n'))
         } catch (error) {
@@ -309,7 +298,7 @@ const ProfileItem: React.FC<Props> = (props) => {
           <ModalContent>
             <ModalHeader>{t('profiles.localNodes')}</ModalHeader>
             <ModalBody>
-              <LocalNodes />
+              <LocalNodes profileId={info.id} />
             </ModalBody>
           </ModalContent>
         </Modal>

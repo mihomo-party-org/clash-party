@@ -67,11 +67,14 @@ import {
   subStorePort
 } from '../resolve/server'
 import {
+  shouldUseSubStoreNativeView,
+  showSubStoreView,
+  hideSubStoreView
+} from '../resolve/substoreView'
+import {
   quitWithoutCore,
   restartCore,
-  checkTunPermissions,
   grantTunPermissions,
-  manualGrantCorePermition,
   checkAdminPrivileges,
   restartAsAdmin,
   checkMihomoCorePermissions,
@@ -370,9 +373,7 @@ const asyncHandlers: Record<string, AsyncFn> = {
   quitWithoutCore,
   // System
   triggerSysProxy,
-  checkTunPermissions,
   grantTunPermissions,
-  manualGrantCorePermition,
   checkAdminPrivileges,
   restartAsAdmin,
   checkMihomoCorePermissions,
@@ -408,6 +409,8 @@ const asyncHandlers: Record<string, AsyncFn> = {
   downloadSubStore,
   subStoreSubs,
   subStoreCollections,
+  shouldUseSubStoreNativeView,
+  showSubStoreView,
   // Theme
   resolveThemes,
   fetchThemes,
@@ -458,6 +461,7 @@ const syncHandlers: Record<string, SyncFn> = {
   platform: () => process.platform,
   subStorePort: () => subStorePort,
   subStoreFrontendPort: () => subStoreFrontendPort,
+  hideSubStoreView,
   updateTrayIconImmediate,
   showMainWindow,
   closeMainWindow,

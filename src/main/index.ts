@@ -19,7 +19,7 @@ import {
   initCoreWatcher
 } from './core/manager'
 import { createTray } from './resolve/tray'
-import { init, initBasic, safeShowErrorBox, startSubStoreServices } from './utils/init'
+import { init, initBasic, showErrorBoxAsync, startSubStoreServices } from './utils/init'
 import { initShortcut } from './resolve/shortcut'
 import { initProfileUpdater } from './core/profileUpdater'
 import { startMonitor } from './resolve/trafficMonitor'
@@ -114,7 +114,7 @@ async function initApp(): Promise<void> {
 }
 
 initApp().catch((e) => {
-  safeShowErrorBox('common.error.initFailed', `${e}`)
+  showErrorBoxAsync('common.error.initFailed', `${e}`)
   app.quit()
 })
 
@@ -163,10 +163,10 @@ function queueLaunchTarget(target: LaunchTarget): void {
         await rendererReady
         window.webContents.send('openPluginFile', payload)
       } catch (e) {
-        safeShowErrorBox('plugins.previewFailed', `${e}`)
+        showErrorBoxAsync('plugins.previewFailed', `${e}`)
       }
     })
-    .catch((e) => safeShowErrorBox('common.error.default', `${e}`))
+    .catch((e) => showErrorBoxAsync('common.error.default', `${e}`))
 }
 
 interface RendererFirstContentWaiter {
@@ -240,7 +240,7 @@ const initPromise = (async () => {
       await initI18n({ lng: cfg.language })
       return cfg
     } catch (e) {
-      safeShowErrorBox('common.error.initFailed', `${e}`)
+      showErrorBoxAsync('common.error.initFailed', `${e}`)
       app.quit()
       throw e
     }
@@ -269,7 +269,7 @@ async function ensureNoHighPrivilegeCore(isAdmin: boolean): Promise<boolean> {
         await restartAsAdmin(false)
         app.exit(0)
       } catch (error) {
-        safeShowErrorBox('common.error.adminRequired', `${error}`)
+        showErrorBoxAsync('common.error.adminRequired', `${error}`)
         app.exit(1)
       }
     } else {
@@ -347,8 +347,8 @@ app
       try {
         initCoreWatcher()
         const startPromises = await startCoreForStartup()
-        if (startPromises.length > 0) {
-          startPromises[0].then(async () => {
+        void Promise.allSettled(startPromises)
+          .then(async () => {
             mainWindow?.webContents.send('core-started')
             await Promise.allSettled([
               initProfileUpdater().catch((e) =>
@@ -362,11 +362,9 @@ app
               )
             ])
           })
-        } else {
-          mainWindow?.webContents.send('core-started')
-        }
+          .catch((e) => mainLogger.warn('Failed post-core startup tasks', e))
       } catch (e) {
-        safeShowErrorBox('mihomo.error.coreStartFailed', `${e}`)
+        showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
       } finally {
         // 安全检查通过后，即使自动启动失败，也允许用户手动重试。
         completeCoreInitialization(true)
@@ -434,6 +432,6 @@ app
   })
   .catch((error) => {
     mainLogger.error('Application startup failed', error)
-    safeShowErrorBox('common.error.initFailed', `${error}`)
+    showErrorBoxAsync('common.error.initFailed', `${error}`)
     app.quit()
   })

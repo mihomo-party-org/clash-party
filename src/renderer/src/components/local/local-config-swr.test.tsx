@@ -4,15 +4,22 @@ import { defaultLocalDraft, type LocalDraft } from '../../../../shared/local-con
 import Proxies from '../../pages/proxies'
 import LocalNodes from './local-nodes'
 
-const { hooks, swr, ipc } = vi.hoisted(() => ({
+const { hooks, swr, ipc, electron, activeProfile } = vi.hoisted(() => ({
   hooks: {
     state: [] as unknown[],
     refs: [] as Array<{ current: unknown }>,
+    effectEntries: [] as Array<{ deps: unknown[]; cleanup?: () => void } | undefined>,
+    pending: [] as Array<{
+      slot: number
+      effect: () => void | (() => void)
+      deps?: unknown[]
+    }>,
     stateCursor: 0,
-    refCursor: 0
+    refCursor: 0,
+    effectCursor: 0
   },
   swr: {
-    cache: new Map<string, { data?: unknown; error?: unknown }>(),
+    cache: new Map<unknown, { data?: unknown; error?: unknown }>(),
     pending: [] as Array<Promise<void>>,
     mutate: vi.fn()
   },
@@ -25,6 +32,15 @@ const { hooks, swr, ipc } = vi.hoisted(() => ({
     mihomoProxyDelay: vi.fn(),
     reorderLocalProxyGroups: vi.fn(),
     removeLocalProxyGroup: vi.fn()
+  },
+  electron: {
+    on: vi.fn(),
+    off: vi.fn(),
+    listeners: [] as Array<{ channel: string; listener: () => void }>
+  },
+  activeProfile: {
+    currentProfileItem: { id: 'local', type: 'local', name: 'Local' } as IProfileItem,
+    isLocalActive: true
   }
 }))
 
@@ -46,14 +62,26 @@ vi.mock('react', async (importOriginal) => ({
     if (!(slot in hooks.refs)) hooks.refs[slot] = { current: initial }
     return hooks.refs[slot]
   },
-  useEffect: () => {},
+  useEffect(effect: () => void | (() => void), deps?: unknown[]) {
+    const slot = hooks.effectCursor++
+    const previous = hooks.effectEntries[slot]
+    const changed =
+      !previous ||
+      !deps ||
+      deps.length !== previous.deps.length ||
+      deps.some((value, index) => !Object.is(value, previous.deps[index]))
+    if (changed) hooks.pending.push({ slot, effect, deps })
+  },
   useMemo: (compute: () => unknown) => compute(),
   useCallback: (callback: unknown) => callback
 }))
 
 // Mirror SWR's real calling convention: fetcher receives the cache key as its first argument.
 vi.mock('swr', () => ({
-  default: (key: string | null, fetcher: (key: string) => Promise<unknown>) => {
+  default: (
+    key: string | readonly unknown[] | null,
+    fetcher: (key: unknown) => Promise<unknown>
+  ) => {
     if (key !== null && !swr.cache.has(key)) {
       swr.cache.set(key, {})
       swr.pending.push(
@@ -123,8 +151,8 @@ vi.mock('./node-card', () => ({ default: 'NodeCard' }))
 vi.mock('./node-modal', () => ({ default: 'NodeModal' }))
 vi.mock('@renderer/hooks/use-active-profile', () => ({
   useActiveProfile: () => ({
-    currentProfileItem: { id: 'local', type: 'local', name: 'Local' },
-    isLocalActive: true
+    currentProfileItem: activeProfile.currentProfileItem,
+    isLocalActive: activeProfile.isLocalActive
   })
 }))
 vi.mock('@renderer/hooks/use-app-config', () => ({
@@ -140,19 +168,48 @@ vi.mock('@renderer/hooks/use-groups', () => ({
 function elements(node: ReactNode): Array<ReactElement<Record<string, unknown>>> {
   if (Array.isArray(node)) return node.flatMap(elements)
   if (!isValidElement<Record<string, unknown>>(node)) return []
+  const { children, header, endContent, startContent } = node.props
   return [
     node,
-    ...elements(node.props.children as ReactNode),
-    ...elements(node.props.header as ReactNode)
+    ...elements(children as ReactNode),
+    ...elements(header as ReactNode),
+    ...elements(endContent as ReactNode),
+    ...elements(startContent as ReactNode)
   ]
 }
 
 function render(component: () => ReactNode | Promise<ReactNode>): ReactNode {
   hooks.stateCursor = 0
   hooks.refCursor = 0
+  hooks.effectCursor = 0
   const tree = component()
   if (tree instanceof Promise) throw new Error('Expected a synchronous component')
   return tree
+}
+
+function commitEffects(): void {
+  const pending = hooks.pending.splice(0)
+  for (const { slot, effect, deps } of pending) {
+    hooks.effectEntries[slot]?.cleanup?.()
+    const cleanup = effect()
+    const entry: { deps: unknown[]; cleanup?: () => void } = { deps: deps ?? [] }
+    if (typeof cleanup === 'function') entry.cleanup = cleanup
+    hooks.effectEntries[slot] = entry
+  }
+}
+
+function editModeMenu(tree: ReactNode): ReactElement<{ onAction: (key: string) => void }> {
+  const menu = elements(tree).find((element) => element.type === 'DropdownMenu')
+  if (!menu) throw new Error('Missing DropdownMenu')
+  return menu as unknown as ReactElement<{ onAction: (key: string) => void }>
+}
+
+function editModeSwitch(tree: ReactNode): ReactElement<{ isSelected?: boolean }> {
+  const toggle = elements(tree).find(
+    (element) => element.type === 'Switch' && element.props['aria-label'] === '编辑模式'
+  )
+  if (!toggle) throw new Error('Missing edit mode switch')
+  return toggle as unknown as ReactElement<{ isSelected?: boolean }>
 }
 
 async function flushSwr(): Promise<void> {
@@ -172,9 +229,27 @@ beforeEach(() => {
   vi.resetAllMocks()
   hooks.state = []
   hooks.refs = []
+  hooks.effectEntries = []
+  hooks.pending = []
+  hooks.stateCursor = 0
+  hooks.refCursor = 0
+  hooks.effectCursor = 0
   swr.cache.clear()
   swr.pending = []
+  electron.listeners = []
+  electron.on.mockImplementation((channel: string, listener: () => void) => {
+    electron.listeners.push({ channel, listener })
+    return electron.off
+  })
+  activeProfile.currentProfileItem = { id: 'local', type: 'local', name: 'Local' }
+  activeProfile.isLocalActive = true
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
+  vi.stubGlobal('window', {
+    electron: { ipcRenderer: electron },
+    matchMedia: vi.fn(() => ({ matches: false })),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn()
+  })
   // Match main process getLocalConfig(id?): passing the SWR key string fails lookup.
   ipc.getLocalConfig.mockImplementation(async (id?: string) => {
     if (id !== undefined) throw new Error('找不到本地配置')
@@ -246,5 +321,53 @@ describe('local config SWR fetcher regression', () => {
     )
     expect(addGroupCard).toBeDefined()
     expect(addGroupCard?.props.isDisabled).toBe(false)
+  })
+})
+
+describe('local profile editing events', () => {
+  function renderEditingProxies(): ReactNode {
+    let tree = render(() => Proxies({}))
+    commitEffects()
+    editModeMenu(tree).props.onAction('edit-groups')
+    tree = render(() => Proxies({}))
+    commitEffects()
+    return tree
+  }
+
+  it('refreshes local config on localConfigUpdated while editing groups', async () => {
+    let tree = renderEditingProxies()
+    await flushSwr()
+    tree = render(() => Proxies({}))
+    commitEffects()
+
+    expect(editModeSwitch(tree).props.isSelected).toBe(true)
+    const subscription = electron.listeners.find((entry) => entry.channel === 'localConfigUpdated')
+    if (!subscription) throw new Error('Missing localConfigUpdated listener')
+    swr.mutate.mockClear()
+    subscription.listener()
+    expect(swr.mutate).toHaveBeenCalledTimes(1)
+
+    editModeMenu(tree).props.onAction('edit-groups')
+    tree = render(() => Proxies({}))
+    commitEffects()
+    expect(editModeSwitch(tree).props.isSelected).toBe(false)
+    expect(electron.off).toHaveBeenCalledTimes(1)
+  })
+
+  it('resets Proxies edit state when the active local profile changes', async () => {
+    activeProfile.currentProfileItem = { id: 'local-a', type: 'local', name: 'A' }
+    let tree = renderEditingProxies()
+    await flushSwr()
+    tree = render(() => Proxies({}))
+    commitEffects()
+    expect(elements(tree).some((element) => element.type === 'SortableGroup')).toBe(true)
+    expect(editModeSwitch(tree).props.isSelected).toBe(true)
+
+    activeProfile.currentProfileItem = { id: 'local-b', type: 'local', name: 'B' }
+    render(() => Proxies({}))
+    commitEffects()
+    tree = render(() => Proxies({}))
+    expect(elements(tree).some((element) => element.type === 'SortableGroup')).toBe(false)
+    expect(editModeSwitch(tree).props.isSelected).toBe(false)
   })
 })

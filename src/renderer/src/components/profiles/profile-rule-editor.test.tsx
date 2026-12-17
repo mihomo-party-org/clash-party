@@ -19,6 +19,7 @@ const { hooks, ipc, reportError, changeCurrentProfile } = vi.hoisted(() => ({
     getRuleStr: vi.fn<(id: string) => Promise<string>>(),
     setRuleStr: vi.fn<(id: string, content: string) => Promise<void>>(),
     getProfileConfig: vi.fn<() => Promise<{ current: string }>>(),
+    exportLocalConfig: vi.fn(),
     mihomoHotReloadConfig: vi.fn<() => Promise<void>>()
   },
   reportError: vi.fn(),
@@ -141,6 +142,11 @@ beforeEach(() => {
   ipc.getProfileStr.mockResolvedValue('rules: ["DOMAIN,base.test,DIRECT", "MATCH,DIRECT"]\n')
   ipc.getRuleStr.mockResolvedValue(stringify(legacyOverrides))
   ipc.getProfileConfig.mockResolvedValue({ current: id })
+  ipc.exportLocalConfig.mockResolvedValue({
+    yaml: '',
+    errors: [],
+    references: { outbounds: [], proxyProviders: [], ruleProviders: [] }
+  })
 })
 
 describe('subscription rule editor entry', () => {
@@ -196,6 +202,46 @@ describe('subscription rule editor entry', () => {
       .map((element) => element.key)
     expect(actions).toContain('edit-info')
     expect(actions).not.toContain('edit-rules')
+  })
+})
+
+describe('local profile menu actions', () => {
+  const inactiveId = 'inactive-local-profile'
+
+  function renderLocalProfile(): ReactNode {
+    return render(() =>
+      ProfileItem({
+        info: { id: inactiveId, type: 'local', name: 'Inactive local' },
+        isCurrent: false,
+        addProfileItem: vi.fn(),
+        removeProfileItem: vi.fn(),
+        mutateProfileConfig: vi.fn()
+      })
+    )
+  }
+
+  function localMenu(tree: ReactNode): ReactElement<{ onAction: (key: string) => Promise<void> }> {
+    const card = requireElement<{ actions: ReactNode }>(tree, ProfileCardContent)
+    return requireElement(card.props.actions, 'DropdownMenu')
+  }
+
+  it('opens local nodes for a non-current profile without switching profiles', async () => {
+    const menu = localMenu(renderLocalProfile())
+    await menu.props.onAction('local-nodes')
+
+    const nodes = requireElement<{ profileId?: string }>(renderLocalProfile(), 'LocalNodes')
+    expect(nodes.props.profileId).toBe(inactiveId)
+    expect(changeCurrentProfile).not.toHaveBeenCalled()
+    expect(ipc.getProfileConfig).not.toHaveBeenCalled()
+  })
+
+  it('exports a non-current local profile by id without switching profiles', async () => {
+    const menu = localMenu(renderLocalProfile())
+    await menu.props.onAction('local-export')
+
+    expect(ipc.exportLocalConfig).toHaveBeenCalledWith(inactiveId)
+    expect(changeCurrentProfile).not.toHaveBeenCalled()
+    expect(ipc.getProfileConfig).not.toHaveBeenCalled()
   })
 })
 

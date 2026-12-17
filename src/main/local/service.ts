@@ -57,17 +57,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+async function withTargetLocalProfile<T>(
+  id: string | undefined,
+  run: () => Promise<T>
+): Promise<T> {
+  if (id === undefined) return run()
+  const { getProfileItem } = await import('../config/profile')
+  if (!isLocalProfile(await getProfileItem(id))) throw new Error('找不到本地配置')
+  return withLocalProfileScope(id, run)
+}
+
 export async function previewLocalConfig(id?: string): Promise<LocalPreview> {
   return compileLocalConfig(await resolveLocalDraft(await getLocalConfig(id)))
 }
 export async function getLocalConfig(id?: string): Promise<LocalDraft> {
-  if (id === undefined) return getLocalState()
-  const { getProfileItem } = await import('../config/profile')
-  if (!isLocalProfile(await getProfileItem(id))) throw new Error('找不到本地配置')
-  return withLocalProfileScope(id, getLocalState)
+  return withTargetLocalProfile(id, getLocalState)
 }
-export async function exportLocalConfig(): Promise<LocalPreview & { path?: string }> {
-  const preview = await previewLocalConfig()
+export async function exportLocalConfig(id?: string): Promise<LocalPreview & { path?: string }> {
+  const preview = await previewLocalConfig(id)
   if (preview.errors.length) return preview
   const { canceled, filePath } = await dialog.showSaveDialog({
     title: '导出配置',
@@ -131,10 +138,9 @@ export async function saveLocalProvider(
   if (kind === 'rule-providers') return saveLocalRuleProvider(name, nextName, value, expected)
   await withLocalConfigWrite(async () => {
     if (
-      kind !== 'proxy-providers' ||
-      (value === null
+      value === null
         ? typeof name !== 'string' || !isRecord(expected)
-        : typeof nextName !== 'string' || !nextName.trim() || !isRecord(value))
+        : typeof nextName !== 'string' || !nextName.trim() || !isRecord(value)
     ) {
       throw new Error('代理集合参数无效')
     }
@@ -156,12 +162,24 @@ export async function saveLocalProvider(
       value === null
         ? Object.fromEntries(entries)
         : { ...Object.fromEntries(entries), [nextName]: value }
-    const result = await commitLocalState(state, {
+    let nextDraft: LocalDraft = {
       ...state,
       modules: { ...state.modules, [kind]: stringify(next) }
-    })
+    }
+    if (name !== undefined && value !== null && name !== nextName) {
+      const groups = readLocalGroups(nextDraft)
+      for (const group of groups) {
+        if (!Array.isArray(group.use)) continue
+        group.use = [...new Set(group.use.map((item) => (item === name ? nextName : item)))]
+      }
+      nextDraft = {
+        ...nextDraft,
+        modules: { ...nextDraft.modules, 'proxy-groups': stringify(groups) }
+      }
+    }
+    const result = await commitLocalState(state, nextDraft)
     if (result.errors.length) throw new Error(result.errors.join('\n'))
-    if (value === null) {
+    if (name !== undefined && (value === null || name !== nextName)) {
       const localId = await activeLocalProfileId()
       const { updateProfileConfig } = await import('../config/profile')
       let changed = false
@@ -174,7 +192,8 @@ export async function saveLocalProvider(
             entry.nodeSource.mode !== 'extract' &&
             entry.nodeSource.name === name
           ) {
-            delete entry.nodeSource
+            if (value === null) delete entry.nodeSource
+            else entry.nodeSource.name = nextName
             changed = true
           }
         }
@@ -309,52 +328,65 @@ export async function reorderLocalProxyGroups(names: string[]): Promise<void> {
   })
 }
 
-export async function getLocalNode(name?: string): Promise<LocalObject> {
-  const state = await getLocalState()
-  const node =
-    name === undefined
-      ? { name: '', type: 'ss' }
-      : readLocalNodes(state).find((item) => item.name === name)
-  if (!node) throw new Error(`找不到节点：${name}`)
-  return node
+export async function getLocalNode(name?: string, id?: string): Promise<LocalObject> {
+  return withTargetLocalProfile(id, async () => {
+    const state = await getLocalState()
+    const node =
+      name === undefined
+        ? { name: '', type: 'ss' }
+        : readLocalNodes(state).find((item) => item.name === name)
+    if (!node) throw new Error(`找不到节点：${name}`)
+    return node
+  })
 }
 
-export async function createLocalNodes(values: LocalObject[]): Promise<void> {
-  await withLocalConfigWrite(async () => {
-    if (!Array.isArray(values) || !values.length) throw new Error('节点参数不能为空')
-    const state = await getLocalState()
-    for (const value of values) {
-      if (!isRecord(value)) throw new Error('节点参数必须是对象')
-      await assertLocalNameAvailable(state, '节点', value)
-    }
-    const result = await commitLocalState(state, addLocalNodes(state, values))
-    if (result.errors.length) throw new Error(result.errors.join('\n'))
-  })
+export async function createLocalNodes(values: LocalObject[], id?: string): Promise<void> {
+  await withTargetLocalProfile(id, () =>
+    withLocalConfigWrite(async () => {
+      if (!Array.isArray(values) || !values.length) throw new Error('节点参数不能为空')
+      const state = await getLocalState()
+      for (const value of values) {
+        if (!isRecord(value)) throw new Error('节点参数必须是对象')
+        await assertLocalNameAvailable(state, '节点', value)
+      }
+      const result = await commitLocalState(state, addLocalNodes(state, values))
+      if (result.errors.length) throw new Error(result.errors.join('\n'))
+    })
+  )
 }
 
 export async function saveLocalNode(
   name: string,
   value: LocalObject,
-  expected: LocalObject
+  expected: LocalObject,
+  id?: string
 ): Promise<void> {
-  await withLocalConfigWrite(async () => {
-    if (typeof name !== 'string' || !isRecord(value) || !isRecord(expected)) {
-      throw new Error('节点参数必须是对象')
-    }
-    const state = await getLocalState()
-    await assertLocalNameAvailable(state, '节点', value, name)
-    const result = await commitLocalState(state, updateLocalNode(state, name, value, expected))
-    if (result.errors.length) throw new Error(result.errors.join('\n'))
-  })
+  await withTargetLocalProfile(id, () =>
+    withLocalConfigWrite(async () => {
+      if (typeof name !== 'string' || !isRecord(value) || !isRecord(expected)) {
+        throw new Error('节点参数必须是对象')
+      }
+      const state = await getLocalState()
+      await assertLocalNameAvailable(state, '节点', value, name)
+      const result = await commitLocalState(state, updateLocalNode(state, name, value, expected))
+      if (result.errors.length) throw new Error(result.errors.join('\n'))
+    })
+  )
 }
 
-export async function removeLocalNode(name: string, expected: LocalObject): Promise<void> {
-  await withLocalConfigWrite(async () => {
-    if (typeof name !== 'string' || !isRecord(expected)) throw new Error('节点参数无效')
-    const state = await getLocalState()
-    const result = await commitLocalState(state, removeLocalNodeFromDraft(state, name, expected))
-    if (result.errors.length) throw new Error(result.errors.join('\n'))
-  })
+export async function removeLocalNode(
+  name: string,
+  expected: LocalObject,
+  id?: string
+): Promise<void> {
+  await withTargetLocalProfile(id, () =>
+    withLocalConfigWrite(async () => {
+      if (typeof name !== 'string' || !isRecord(expected)) throw new Error('节点参数无效')
+      const state = await getLocalState()
+      const result = await commitLocalState(state, removeLocalNodeFromDraft(state, name, expected))
+      if (result.errors.length) throw new Error(result.errors.join('\n'))
+    })
+  )
 }
 
 export async function configureLocalSource(

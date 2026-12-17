@@ -18,10 +18,10 @@ const { Provider, useConfig } = createConfigContext<IProfileConfig>({
 
 interface ProfileConfigContextType {
   profileConfig: IProfileConfig | undefined
-  setProfileConfig: (config: IProfileConfig) => Promise<void>
+  setProfileConfig: (config: IProfileConfig) => Promise<boolean>
   mutateProfileConfig: () => void
-  addProfileItem: (item: Partial<IProfileItem>) => Promise<void>
-  removeProfileItem: (id: string) => Promise<void>
+  addProfileItem: (item: Partial<IProfileItem>) => Promise<boolean>
+  removeProfileItem: (id: string) => Promise<boolean>
   changeCurrentProfile: (id: string) => Promise<void>
 }
 
@@ -43,11 +43,13 @@ const ProfileConfigContextWrapper: React.FC<{ children: ReactNode }> = ({ childr
 
   const withErrorHandling = useCallback(
     (action: () => Promise<void>, errorKey: string, updateTray = true) =>
-      async () => {
+      async (): Promise<boolean> => {
         try {
           await action()
+          return true
         } catch (e) {
           await showError(e, t(errorKey))
+          return false
         } finally {
           mutate()
           if (updateTray) {

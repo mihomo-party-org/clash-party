@@ -119,11 +119,24 @@ describe('macOS DNS changes run one at a time (#2249)', () => {
     const { setPublicDNS, recoverDNS } = await import('./dns')
 
     const set = setPublicDNS()
-    const recover = recoverDNS()
     await vi.waitFor(() => expect(mocks.post).toHaveBeenCalledOnce())
+    const recover = recoverDNS()
     releaseSet()
     await Promise.all([set, recover])
 
+    expect(systemDNS).toBe('192.168.1.1')
+    expect(originDNS).toBeUndefined()
+  })
+
+  it('a public DNS change that has not started yet is dropped by a later restore', async () => {
+    mocks.post.mockImplementation(async (_url: string, body: { dns: string }) => {
+      systemDNS = body.dns
+    })
+    const { setPublicDNS, recoverDNS } = await import('./dns')
+
+    await Promise.all([setPublicDNS(), recoverDNS()])
+
+    expect(mocks.post).not.toHaveBeenCalled()
     expect(systemDNS).toBe('192.168.1.1')
     expect(originDNS).toBeUndefined()
   })
@@ -255,5 +268,102 @@ describe('macOS DNS changes run one at a time (#2249)', () => {
 
     expect(promptSignal?.aborted).toBe(true)
     expect(systemDNS).toBe('192.168.1.1')
+  })
+})
+
+describe('macOS DNS retries after the network comes back (#2352)', () => {
+  const originalPlatform = process.platform
+  let systemDNS = ''
+  let originDNS: string | undefined
+
+  beforeEach(() => {
+    vi.resetModules()
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
+    systemDNS = ''
+    originDNS = undefined
+    mocks.exec.mockImplementation(
+      (command: string, callback: (error: null, result: { stdout: string }) => void) => {
+        if (command === 'route -n get default')
+          return callback(null, { stdout: 'interface: en0\n' })
+        if (command === 'networksetup -listnetworkserviceorder') {
+          return callback(null, { stdout: '(1) Wi-Fi\nDevice: en0\n' })
+        }
+        return callback(null, { stdout: `${systemDNS}\n` })
+      }
+    )
+    mocks.getAppConfig.mockImplementation(async () => ({ originDNS }))
+    mocks.patchAppConfig.mockImplementation(async (patch: { originDNS?: string }) => {
+      originDNS = patch.originDNS
+    })
+    mocks.post.mockImplementation(async (_url: string, body: { dns: string }) => {
+      systemDNS = body.dns
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    Object.defineProperty(process, 'platform', { value: originalPlatform })
+  })
+
+  it('a restore put off while offline does not undo the public DNS of the restarted core', async () => {
+    systemDNS = '223.5.5.5'
+    originDNS = '192.168.1.1'
+    const { setPublicDNS, recoverDNS } = await import('./dns')
+
+    // 停止旧内核时断网，恢复被推迟
+    mocks.isOnline.mockReturnValue(false)
+    await recoverDNS()
+    // 新内核启动时网络已恢复，系统 DNS 仍是公共 DNS，不用再写
+    mocks.isOnline.mockReturnValue(true)
+    await setPublicDNS()
+    await vi.advanceTimersByTimeAsync(10000)
+
+    expect(systemDNS).toBe('223.5.5.5')
+    expect(mocks.post).not.toHaveBeenCalled()
+    expect(originDNS).toBe('192.168.1.1')
+  })
+
+  it('the request made last wins when both were put off while offline', async () => {
+    systemDNS = '223.5.5.5'
+    originDNS = '192.168.1.1'
+    const { setPublicDNS, recoverDNS } = await import('./dns')
+
+    mocks.isOnline.mockReturnValue(false)
+    await recoverDNS()
+    await setPublicDNS()
+    mocks.isOnline.mockReturnValue(true)
+    await vi.advanceTimersByTimeAsync(10000)
+
+    expect(systemDNS).toBe('223.5.5.5')
+  })
+
+  it('a public DNS change put off while offline is dropped when TUN is turned off', async () => {
+    systemDNS = '192.168.1.1'
+    const { setPublicDNS, recoverDNS } = await import('./dns')
+
+    mocks.isOnline.mockReturnValue(false)
+    await setPublicDNS()
+    mocks.isOnline.mockReturnValue(true)
+    await recoverDNS()
+    await vi.advanceTimersByTimeAsync(10000)
+
+    expect(systemDNS).toBe('192.168.1.1')
+    expect(mocks.post).not.toHaveBeenCalled()
+  })
+
+  it('a restore still runs once the network is back if nothing replaced it', async () => {
+    systemDNS = '223.5.5.5'
+    originDNS = '192.168.1.1'
+    const { recoverDNS } = await import('./dns')
+
+    mocks.isOnline.mockReturnValue(false)
+    await recoverDNS()
+    mocks.isOnline.mockReturnValue(true)
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(systemDNS).toBe('192.168.1.1')
+    expect(originDNS).toBeUndefined()
   })
 })

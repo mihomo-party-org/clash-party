@@ -511,7 +511,8 @@ function runOverrideScript(
       })
     }
     vm.createContext(ctx)
-    const code = `${script} main(${JSON.stringify(profile)})`
+    // 脚本末尾没有换行或最后一行是 // 注释时，同一行的 main(...) 会失效，所以先换行再加分号
+    const code = `${script}\n;main(${JSON.stringify(profile)})`
     log('info', '开始执行脚本', 'w')
     const newProfile = vm.runInContext(code, ctx)
     if (typeof newProfile !== 'object') {

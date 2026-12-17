@@ -36,45 +36,32 @@ const mihomoApiLogger = createLogger('MihomoApi')
 let axiosIns: AxiosInstance | null = null
 let currentEndpointKey: string = ''
 
-const MAX_RETRY = 10
-const RECONNECT_INTERVAL_MS = 1000
+const INITIAL_RECONNECT_MS = 1000
+const MAX_RECONNECT_MS = 30000
+const STREAM_CONNECTION_STABLE_MS = 5000
 
 interface MihomoStreamState {
   ws: WebSocket | null
-  retry: number
+  retryCount: number
   active: boolean
   generation: number
   reconnectTimer: NodeJS.Timeout | null
 }
 
-const trafficStream: MihomoStreamState = {
-  ws: null,
-  retry: MAX_RETRY,
-  active: false,
-  generation: 0,
-  reconnectTimer: null
+function createStreamState(): MihomoStreamState {
+  return {
+    ws: null,
+    retryCount: 0,
+    active: false,
+    generation: 0,
+    reconnectTimer: null
+  }
 }
-const memoryStream: MihomoStreamState = {
-  ws: null,
-  retry: MAX_RETRY,
-  active: false,
-  generation: 0,
-  reconnectTimer: null
-}
-const logsStream: MihomoStreamState = {
-  ws: null,
-  retry: MAX_RETRY,
-  active: false,
-  generation: 0,
-  reconnectTimer: null
-}
-const connectionsStream: MihomoStreamState = {
-  ws: null,
-  retry: MAX_RETRY,
-  active: false,
-  generation: 0,
-  reconnectTimer: null
-}
+
+const trafficStream = createStreamState()
+const memoryStream = createStreamState()
+const logsStream = createStreamState()
+const connectionsStream = createStreamState()
 
 function clearStreamReconnect(stream: MihomoStreamState): void {
   if (!stream.reconnectTimer) return
@@ -98,13 +85,13 @@ function disposeStreamSocket(ws: WebSocket): void {
 
 function activateStream(stream: MihomoStreamState): void {
   stream.active = true
-  stream.retry = MAX_RETRY
+  stream.retryCount = 0
   clearStreamReconnect(stream)
 }
 
 function stopStream(stream: MihomoStreamState): void {
   stream.active = false
-  stream.retry = 0
+  stream.retryCount = 0
   stream.generation++
   clearStreamReconnect(stream)
 
@@ -139,16 +126,17 @@ function scheduleStreamReconnect(
   generation: number,
   connect: () => Promise<void>
 ): void {
-  if (!isCurrentStream(stream, generation) || stream.retry <= 0) return
+  if (!isCurrentStream(stream, generation) || !hasCoreProcess()) return
 
-  stream.retry--
   clearStreamReconnect(stream)
+  const delay = Math.min(INITIAL_RECONNECT_MS * 2 ** stream.retryCount, MAX_RECONNECT_MS)
+  stream.retryCount++
   stream.reconnectTimer = setTimeout(() => {
     stream.reconnectTimer = null
-    if (isCurrentStream(stream, generation)) {
-      void connect()
+    if (isCurrentStream(stream, generation) && hasCoreProcess()) {
+      void (stream === logsStream ? startMihomoLogs() : connect())
     }
-  }, RECONNECT_INTERVAL_MS)
+  }, delay)
 }
 
 function closeErroredStreamSocket(
@@ -198,6 +186,69 @@ function createMihomoWebSocket(endpointPath: string): {
     endpointKey,
     endpointLabel,
     wsUrl
+  }
+}
+
+async function connectMihomoStream<T>(
+  stream: MihomoStreamState,
+  resolveEndpoint: () => string | Promise<string>,
+  onMessage: (data: T) => void,
+  onSocketError?: (error: unknown) => void
+): Promise<void> {
+  const generation = beginStreamConnection(stream)
+  if (generation === null) return
+
+  const reconnect = (): Promise<void> =>
+    connectMihomoStream(stream, resolveEndpoint, onMessage, onSocketError)
+
+  try {
+    const endpoint = await resolveEndpoint()
+    if (!isCurrentStream(stream, generation)) return
+
+    const { ws, endpointKey, endpointLabel, wsUrl } = createMihomoWebSocket(endpoint)
+    mihomoApiLogger.info(`Creating WebSocket with URL: ${wsUrl}, endpoint: ${endpointLabel}`)
+    stream.ws = ws
+    if (stream === logsStream) {
+      logsEndpointKey = endpointKey
+    }
+    let openedAt = 0
+
+    ws.onopen = (): void => {
+      openedAt = Date.now()
+      if (stream === logsStream) resolveLogsConnectedWaiters(true)
+    }
+
+    ws.onmessage = (e): void => {
+      if (!isCurrentStream(stream, generation)) return
+      stream.retryCount = 0
+      try {
+        const data = JSON.parse(e.data as string) as T
+        onMessage(data)
+      } catch {
+        // ignore
+      }
+    }
+
+    ws.onclose = (): void => {
+      if (!isCurrentStream(stream, generation)) return
+      if (openedAt && Date.now() - openedAt > STREAM_CONNECTION_STABLE_MS) {
+        stream.retryCount = 0
+      }
+      stream.ws = null
+      scheduleStreamReconnect(stream, generation, reconnect)
+    }
+
+    ws.onerror = (error): void => {
+      onSocketError?.(error)
+      closeErroredStreamSocket(stream, generation, ws)
+    }
+  } catch (error) {
+    if (!isCurrentStream(stream, generation)) return
+    onSocketError?.(error)
+    if (!onSocketError) {
+      mihomoApiLogger.error('Failed to connect WebSocket stream', error)
+    }
+    scheduleStreamReconnect(stream, generation, reconnect)
   }
 }
 
@@ -554,31 +605,10 @@ export const mihomoSmartFlushCache = async (configName?: string): Promise<void> 
 
 export const startMihomoTraffic = async (): Promise<void> => {
   activateStream(trafficStream)
-  await mihomoTraffic()
-}
-
-export const stopMihomoTraffic = (): void => {
-  stopStream(trafficStream)
-}
-
-const mihomoTraffic = async (): Promise<void> => {
-  const generation = beginStreamConnection(trafficStream)
-  if (generation === null) return
-
-  const { ws, endpointLabel, wsUrl } = createMihomoWebSocket('/traffic')
-
-  mihomoApiLogger.info(`Creating traffic WebSocket with URL: ${wsUrl}, endpoint: ${endpointLabel}`)
-  trafficStream.ws = ws
-
-  ws.onmessage = (e): void => {
-    if (!isCurrentStream(trafficStream, generation)) return
-
-    const data = e.data as string
-    trafficStream.retry = MAX_RETRY
-    try {
-      // JSON.parse 必须放在 try 内：内核发来非 JSON 帧时，旧实现会在 async 回调里
-      // 抛出并变成未捕获的 Promise rejection（其余三条流都已在 try 内解析）。
-      const json = JSON.parse(data) as IMihomoTrafficInfo
+  await connectMihomoStream(
+    trafficStream,
+    () => '/traffic',
+    (json: IMihomoTrafficInfo) => {
       mainWindow?.webContents.send('mihomoTraffic', json)
       if (process.platform !== 'linux') {
         tray?.setToolTip(
@@ -589,60 +619,28 @@ const mihomoTraffic = async (): Promise<void> => {
         )
       }
       floatingWindow?.webContents.send('mihomoTraffic', json)
-    } catch {
-      // ignore
-    }
-  }
+    },
+    (error) => mihomoApiLogger.error('Traffic WebSocket error', error)
+  )
+}
 
-  ws.onclose = (): void => {
-    if (!isCurrentStream(trafficStream, generation)) return
-    trafficStream.ws = null
-    scheduleStreamReconnect(trafficStream, generation, mihomoTraffic)
-  }
-
-  ws.onerror = (error): void => {
-    mihomoApiLogger.error('Traffic WebSocket error', error)
-    closeErroredStreamSocket(trafficStream, generation, ws)
-  }
+export const stopMihomoTraffic = (): void => {
+  stopStream(trafficStream)
 }
 
 export const startMihomoMemory = async (): Promise<void> => {
   activateStream(memoryStream)
-  await mihomoMemory()
+  await connectMihomoStream(
+    memoryStream,
+    () => '/memory',
+    (json: IMihomoMemoryInfo) => {
+      mainWindow?.webContents.send('mihomoMemory', json)
+    }
+  )
 }
 
 export const stopMihomoMemory = (): void => {
   stopStream(memoryStream)
-}
-
-const mihomoMemory = async (): Promise<void> => {
-  const generation = beginStreamConnection(memoryStream)
-  if (generation === null) return
-
-  const { ws } = createMihomoWebSocket('/memory')
-  memoryStream.ws = ws
-
-  ws.onmessage = (e): void => {
-    if (!isCurrentStream(memoryStream, generation)) return
-
-    const data = e.data as string
-    memoryStream.retry = MAX_RETRY
-    try {
-      mainWindow?.webContents.send('mihomoMemory', JSON.parse(data) as IMihomoMemoryInfo)
-    } catch {
-      // ignore
-    }
-  }
-
-  ws.onclose = (): void => {
-    if (!isCurrentStream(memoryStream, generation)) return
-    memoryStream.ws = null
-    scheduleStreamReconnect(memoryStream, generation, mihomoMemory)
-  }
-
-  ws.onerror = (): void => {
-    closeErroredStreamSocket(memoryStream, generation, ws)
-  }
 }
 
 let currentConfiguredLogLevel: LogLevel = 'info'
@@ -703,12 +701,20 @@ export const waitForMihomoLogsConnected = (timeoutMs = 1000): Promise<boolean> =
 
 export const startMihomoLogs = async (): Promise<void> => {
   const requestSeq = ++logsStartRequestSeq
-  logsStream.active = true
-  logsStream.retry = MAX_RETRY
+  if (!logsStream.active) activateStream(logsStream)
   clearStreamReconnect(logsStream)
   const observedGeneration = logsStream.generation
 
-  const config = await getControledMihomoConfig()
+  let config
+  try {
+    config = await getControledMihomoConfig()
+  } catch (error) {
+    if (requestSeq === logsStartRequestSeq && !logsStream.ws) {
+      mihomoApiLogger.error('Failed to connect WebSocket stream', error)
+      scheduleStreamReconnect(logsStream, observedGeneration, startMihomoLogs)
+    }
+    return
+  }
   if (
     !logsStream.active ||
     requestSeq !== logsStartRequestSeq ||
@@ -732,7 +738,19 @@ export const startMihomoLogs = async (): Promise<void> => {
     return
   }
 
-  openMihomoLogsSocket(nextSubscriptionLevel)
+  logsSubscriptionLevel = nextSubscriptionLevel
+  await connectMihomoStream(
+    logsStream,
+    () => '/logs?level=' + nextSubscriptionLevel,
+    (parsed: IMihomoLogInfo) => {
+      if (!parsed || typeof parsed.type !== 'string' || typeof parsed.payload !== 'string') return
+      emitCoreApiLog(parsed)
+      if (shouldForwardCoreLog(parsed.type, currentConfiguredLogLevel)) {
+        mainWindow?.webContents.send('mihomoLogs', parsed)
+        if (!isProcessCoreLogAttached()) writeFallbackCoreLog(parsed)
+      }
+    }
+  )
 }
 
 export const stopMihomoLogs = (): void => {
@@ -743,125 +761,32 @@ export const stopMihomoLogs = (): void => {
   resolveLogsConnectedWaiters(false)
 }
 
-function openMihomoLogsSocket(
-  subscriptionLevel: 'debug' | 'info',
-  existingGeneration?: number
-): void {
-  const generation = existingGeneration ?? beginStreamConnection(logsStream)
-  if (generation === null || !isCurrentStream(logsStream, generation)) return
-
-  const { ws, endpointKey } = createMihomoWebSocket(`/logs?level=${subscriptionLevel}`)
-  logsStream.ws = ws
-  logsSubscriptionLevel = subscriptionLevel
-  logsEndpointKey = endpointKey
-
-  ws.onopen = (): void => {
-    if (!isCurrentStream(logsStream, generation)) return
-    logsStream.retry = MAX_RETRY
-    resolveLogsConnectedWaiters(true)
-  }
-
-  ws.onmessage = (e): void => {
-    if (!isCurrentStream(logsStream, generation)) return
-
-    const data = e.data as string
-    logsStream.retry = MAX_RETRY
-    try {
-      const parsed = JSON.parse(data) as IMihomoLogInfo
-      if (
-        !parsed ||
-        typeof parsed !== 'object' ||
-        typeof parsed.type !== 'string' ||
-        typeof parsed.payload !== 'string'
-      ) {
-        return
-      }
-      emitCoreApiLog(parsed)
-      if (shouldForwardCoreLog(parsed.type, currentConfiguredLogLevel)) {
-        mainWindow?.webContents.send('mihomoLogs', parsed)
-        if (!isProcessCoreLogAttached()) {
-          writeFallbackCoreLog(parsed)
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  ws.onclose = (): void => {
-    if (!isCurrentStream(logsStream, generation)) return
-    logsStream.ws = null
-    scheduleStreamReconnect(logsStream, generation, mihomoLogs)
-  }
-
-  ws.onerror = (): void => {
-    closeErroredStreamSocket(logsStream, generation, ws)
-  }
-}
-
-const mihomoLogs = async (): Promise<void> => {
-  const generation = beginStreamConnection(logsStream)
-  if (generation === null) return
-
-  const config = await getControledMihomoConfig()
-  if (!isCurrentStream(logsStream, generation)) return
-
-  const configuredLevel = normalizeCoreLogLevel(config?.['log-level'])
-  currentConfiguredLogLevel = configuredLevel
-  openMihomoLogsSocket(resolveCoreLogSubscriptionLevel(configuredLevel), generation)
-}
-
 export const startMihomoConnections = async (): Promise<void> => {
   activateStream(connectionsStream)
-  await mihomoConnections()
+  await connectMihomoStream(
+    connectionsStream,
+    () => '/connections',
+    (info: IMihomoConnectionsInfo) => {
+      recordTrafficUsage(info)
+      if (__LEGACY_BUILD__ || mainWindow?.isVisible()) {
+        mainWindow?.webContents.send('mihomoConnections', info)
+      }
+    }
+  )
 }
 
 export const stopMihomoConnections = (): void => {
   stopStream(connectionsStream)
 }
 
-const mihomoConnections = async (): Promise<void> => {
-  const generation = beginStreamConnection(connectionsStream)
-  if (generation === null) return
-
-  const { ws } = createMihomoWebSocket('/connections')
-  connectionsStream.ws = ws
-
-  ws.onmessage = (e): void => {
-    if (!isCurrentStream(connectionsStream, generation)) return
-
-    const data = e.data as string
-    connectionsStream.retry = MAX_RETRY
-    try {
-      const info = JSON.parse(data) as IMihomoConnectionsInfo
-      recordTrafficUsage(info)
-      if (__LEGACY_BUILD__ || mainWindow?.isVisible()) {
-        mainWindow?.webContents.send('mihomoConnections', info)
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  ws.onclose = (): void => {
-    if (!isCurrentStream(connectionsStream, generation)) return
-    connectionsStream.ws = null
-    scheduleStreamReconnect(connectionsStream, generation, mihomoConnections)
-  }
-
-  ws.onerror = (): void => {
-    closeErroredStreamSocket(connectionsStream, generation, ws)
-  }
-}
-
-export async function SysProxyStatus(): Promise<boolean> {
+async function SysProxyStatus(): Promise<boolean> {
   const appConfig = await getAppConfig()
   // 配置缺失/损坏时 sysProxy 可能为 undefined，直接取 .enable 会抛错并连带
   // 把托盘图标状态刷新整条链路打断（TunStatus 已经是可选链写法）。
   return appConfig?.sysProxy?.enable === true
 }
 
-export const TunStatus = async (): Promise<boolean> => {
+const TunStatus = async (): Promise<boolean> => {
   const config = await getControledMihomoConfig()
   return config?.tun?.enable === true
 }

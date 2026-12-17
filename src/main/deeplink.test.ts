@@ -4,7 +4,7 @@ const notificationShow = vi.fn()
 const addProfileItem = vi.fn()
 const installRemotePlugin = vi.fn()
 const loginPlugin = vi.fn()
-const safeShowErrorBox = vi.fn()
+const showErrorBoxAsync = vi.fn()
 
 vi.mock('electron', () => ({
   Notification: class {
@@ -23,7 +23,7 @@ vi.mock('./resolve/plugin', () => ({
 }))
 vi.mock('./window', () => ({ mainWindow: null }))
 vi.mock('./utils/init', () => ({
-  safeShowErrorBox: (...args: unknown[]) => safeShowErrorBox(...args)
+  showErrorBoxAsync: (...args: unknown[]) => showErrorBoxAsync(...args)
 }))
 
 beforeEach(() => {
@@ -31,7 +31,7 @@ beforeEach(() => {
   addProfileItem.mockReset().mockResolvedValue(undefined)
   installRemotePlugin.mockReset().mockResolvedValue({ id: 'plugin-id' })
   loginPlugin.mockReset().mockResolvedValue(undefined)
-  safeShowErrorBox.mockReset()
+  showErrorBoxAsync.mockReset()
 })
 
 describe('findDeepLink', () => {
@@ -57,7 +57,7 @@ describe('install-plugin deep link', () => {
     expect(installRemotePlugin).toHaveBeenCalledWith(remoteUrl)
     expect(loginPlugin).toHaveBeenCalledWith('plugin-id')
     expect(notificationShow).toHaveBeenCalledTimes(2)
-    expect(safeShowErrorBox).not.toHaveBeenCalled()
+    expect(showErrorBoxAsync).not.toHaveBeenCalled()
   })
 
   it('reports an install failure and does not start login', async () => {
@@ -65,7 +65,7 @@ describe('install-plugin deep link', () => {
     await handleDeepLink('mihomo://install-plugin?url=https%3A%2F%2Fprovider.example%2Fapp.cpx')
 
     expect(loginPlugin).not.toHaveBeenCalled()
-    expect(safeShowErrorBox).toHaveBeenCalledWith(
+    expect(showErrorBoxAsync).toHaveBeenCalledWith(
       'plugins.installFailed',
       expect.stringContaining('bad descriptor')
     )
@@ -77,7 +77,7 @@ describe('install-plugin deep link', () => {
 
     expect(installRemotePlugin).toHaveBeenCalledOnce()
     expect(notificationShow).toHaveBeenCalledOnce()
-    expect(safeShowErrorBox).toHaveBeenCalledWith(
+    expect(showErrorBoxAsync).toHaveBeenCalledWith(
       'plugins.loginFailed',
       expect.stringContaining('PLUGIN_LOGIN_FAILED')
     )
@@ -86,7 +86,7 @@ describe('install-plugin deep link', () => {
   it('requires the url parameter', async () => {
     await handleDeepLink('clash://install-plugin')
     expect(installRemotePlugin).not.toHaveBeenCalled()
-    expect(safeShowErrorBox).toHaveBeenCalledWith(
+    expect(showErrorBoxAsync).toHaveBeenCalledWith(
       'plugins.installFailed',
       expect.stringContaining('profiles.error.urlParamMissing')
     )

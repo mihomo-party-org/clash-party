@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   spawn: vi.fn(),
   ensureRuntimeFiles: vi.fn(),
   cleanupSocketFile: vi.fn(),
+  cleanupWindowsNamedPipes: vi.fn(),
   waitForCoreReady: vi.fn(),
   getAxios: vi.fn(),
   syncControlDnsAfterApply: vi.fn(),
@@ -33,7 +34,7 @@ const h = vi.hoisted(() => ({
   uninstallLinuxTunService: vi.fn(),
   validateTunPermissionsOnStartup: vi.fn(),
   updateTrayIcon: vi.fn(),
-  safeShowErrorBox: vi.fn(),
+  showErrorBoxAsync: vi.fn(),
   helperClient: {
     socketPath: '/run/clash-party/helper.sock',
     ping: vi.fn(),
@@ -44,22 +45,42 @@ const h = vi.hoisted(() => ({
     detach: vi.fn(),
     attach: vi.fn(),
     streamEvents: vi.fn()
-  }
+  },
+  ipcMainOn: vi.fn(),
+  ipcMainRemoveAllListeners: vi.fn(),
+  watch: vi.fn(),
+
+  readFile: vi.fn(),
+  mkdir: vi.fn(),
+  rm: vi.fn(),
+  writeFile: vi.fn(),
+  chokidarWatch: vi.fn(),
+  startMihomoTraffic: vi.fn(),
+  startMihomoConnections: vi.fn(),
+  startMihomoLogs: vi.fn(),
+  startMihomoMemory: vi.fn(),
+  stopMihomoConnections: vi.fn(),
+  stopMihomoTraffic: vi.fn(),
+  stopMihomoLogs: vi.fn(),
+  stopMihomoMemory: vi.fn()
 }))
 
-vi.mock('fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs')>()
-  return {
-    ...actual,
-    existsSync: (p: string) => h.existsSync(p)
-  }
-})
-
-vi.mock('chokidar', () => ({ default: {} }))
+vi.mock('chokidar', () => ({ default: { watch: h.chokidarWatch } }))
+vi.mock('fs', () => ({ existsSync: h.existsSync, watch: h.watch }))
+vi.mock('fs/promises', () => ({
+  readFile: h.readFile,
+  mkdir: h.mkdir,
+  rm: h.rm,
+  writeFile: h.writeFile
+}))
 vi.mock('electron', () => ({
   app: {},
   dialog: { showMessageBox: h.showMessageBox },
-  ipcMain: { emit: h.emit, on: vi.fn(), removeAllListeners: vi.fn() },
+  ipcMain: {
+    emit: h.emit,
+    on: h.ipcMainOn,
+    removeAllListeners: h.ipcMainRemoveAllListeners
+  },
   net: { isOnline: () => h.online }
 }))
 vi.mock('../window', () => ({
@@ -93,7 +114,7 @@ vi.mock('../resolve/tray', () => ({ updateTrayIcon: h.updateTrayIcon }))
 vi.mock('../sys/sysproxy', () => ({}))
 vi.mock('../utils/init', () => ({
   ensureRuntimeFiles: h.ensureRuntimeFiles,
-  safeShowErrorBox: h.safeShowErrorBox
+  showErrorBoxAsync: h.showErrorBoxAsync
 }))
 vi.mock('../utils/age', () => ({ parseAgeSecretKeys: () => [] }))
 vi.mock('../../shared/i18n', () => ({ default: { t: (key: string) => key } }))
@@ -112,14 +133,14 @@ vi.mock('./mihomoApi', () => ({
   mihomoHotReloadConfig: h.mihomoHotReloadConfig,
   getAxios: h.getAxios,
   waitForMihomoLogsConnected: h.waitForMihomoLogsConnected,
-  startMihomoTraffic: vi.fn(),
-  startMihomoConnections: vi.fn(),
-  startMihomoLogs: vi.fn(),
-  startMihomoMemory: vi.fn(),
-  stopMihomoConnections: vi.fn(),
-  stopMihomoTraffic: vi.fn(),
-  stopMihomoLogs: vi.fn(),
-  stopMihomoMemory: vi.fn()
+  startMihomoTraffic: h.startMihomoTraffic,
+  startMihomoConnections: h.startMihomoConnections,
+  startMihomoLogs: h.startMihomoLogs,
+  startMihomoMemory: h.startMihomoMemory,
+  stopMihomoConnections: h.stopMihomoConnections,
+  stopMihomoTraffic: h.stopMihomoTraffic,
+  stopMihomoLogs: h.stopMihomoLogs,
+  stopMihomoMemory: h.stopMihomoMemory
 }))
 vi.mock('./factory', () => ({ generateProfile: h.generateProfile }))
 vi.mock('./dnsOverrideGuard', () => ({ syncControlDnsAfterApply: h.syncControlDnsAfterApply }))
@@ -147,8 +168,7 @@ vi.mock('./permissions', () => ({
 }))
 vi.mock('./process', () => ({
   cleanupSocketFile: h.cleanupSocketFile,
-  cleanupWindowsNamedPipes: vi.fn(),
-  validateWindowsPipeAccess: vi.fn(),
+  cleanupWindowsNamedPipes: h.cleanupWindowsNamedPipes,
   waitForCoreReady: h.waitForCoreReady,
   verifyProcessOwner: vi.fn()
 }))
@@ -180,8 +200,13 @@ interface FakeProc extends EventEmitter {
   unref: () => void
 }
 
+type FsWatchCallback = (eventType: string, filename: string | Buffer | null) => void
+type FakeFsWatcher = EventEmitter & { close: ReturnType<typeof vi.fn> }
+
 let nextPid = 900000
 let coreProcs: FakeProc[] = []
+let fsWatchers: FakeFsWatcher[] = []
+let fsWatchCallbacks: FsWatchCallback[] = []
 
 function createFakeProcess(): FakeProc {
   const proc = new EventEmitter() as FakeProc
@@ -206,14 +231,56 @@ function emitApiReady(proc: FakeProc): void {
   proc.stdout.emit('data', Buffer.from(`RESTful API ${transport} listening at /test/mihomo.sock\n`))
 }
 
+function emitProviderReady(proc: FakeProc): void {
+  proc.stdout.emit('data', Buffer.from('Start initial compatible provider default\n'))
+}
+
+async function settleMicrotasks(): Promise<void> {
+  for (let i = 0; i < 100; i++) await Promise.resolve()
+}
+
+async function startPostUpCore(): Promise<{ starting: Promise<Promise<void>[]> }> {
+  h.getAppConfig.mockResolvedValue({
+    core: 'mihomo',
+    autoSetDNS: true,
+    diffWorkDir: false,
+    mihomoCpuPriority: 'PRIORITY_NORMAL',
+    coreStartupMode: 'post-up',
+    testProfileOnStart: false
+  })
+  const { startCore } = await import('./manager')
+  const starting = startCore()
+  await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+  expect(h.watch).toHaveBeenCalledTimes(1)
+  return { starting }
+}
+
+function triggerPostUpHook(): void {
+  const spawnArgs = h.spawn.mock.calls
+    .map((call) => call[1])
+    .find((args): args is string[] => Array.isArray(args) && args.includes('-post-up'))
+  const postUpIndex = spawnArgs?.indexOf('-post-up') ?? -1
+  const command = postUpIndex >= 0 ? String(spawnArgs?.[postUpIndex + 1] ?? '') : ''
+  expect(command).toContain('core-hooks')
+  const hookFile = command.match(/core-hooks[\\/]([^\\/'"\s]+\.up)/)?.[1] ?? ''
+  expect(hookFile).not.toBe('')
+  const callback = fsWatchCallbacks.at(-1)
+  expect(callback).toBeDefined()
+  callback?.('rename', hookFile)
+}
+
 beforeEach(() => {
   vi.useRealTimers()
   vi.resetModules()
   coreProcs = []
+  fsWatchers = []
+  fsWatchCallbacks = []
   h.events.length = 0
   h.online = true
   h.warn.mockReset()
   h.emit.mockReset()
+  h.ipcMainOn.mockReset()
+  h.ipcMainRemoveAllListeners.mockReset()
   h.showMessageBox.mockReset().mockResolvedValue({ response: 0 })
   h.showNotification.mockReset()
   h.dismissNotification.mockReset()
@@ -223,7 +290,7 @@ beforeEach(() => {
   h.uninstallLinuxTunService.mockReset().mockResolvedValue(undefined)
   h.validateTunPermissionsOnStartup.mockReset().mockResolvedValue(undefined)
   h.updateTrayIcon.mockReset().mockResolvedValue(undefined)
-  h.safeShowErrorBox.mockReset()
+  h.showErrorBoxAsync.mockReset()
   h.helperClient.ping.mockReset()
   h.helperClient.isReady.mockReset().mockResolvedValue(false)
   h.helperClient.status.mockReset().mockResolvedValue({ state: 'idle' })
@@ -233,6 +300,29 @@ beforeEach(() => {
   h.helperClient.attach.mockReset()
   h.helperClient.streamEvents.mockReset().mockReturnValue(() => {})
   vi.mocked(parseTailscaleLog).mockClear()
+  h.existsSync.mockReset().mockReturnValue(false)
+  h.readFile.mockReset().mockResolvedValue('')
+  h.mkdir.mockReset().mockResolvedValue(undefined)
+  h.rm.mockReset().mockResolvedValue(undefined)
+  h.writeFile.mockReset().mockResolvedValue(undefined)
+  h.watch.mockReset().mockImplementation((_dir: string, callback: FsWatchCallback) => {
+    fsWatchCallbacks.push(callback)
+    const watcher: FakeFsWatcher = Object.assign(new EventEmitter(), { close: vi.fn() })
+    fsWatchers.push(watcher)
+    return watcher
+  })
+  h.chokidarWatch
+    .mockReset()
+    .mockImplementation(() => Object.assign(new EventEmitter(), { close: vi.fn() }))
+  h.startMihomoTraffic.mockReset().mockResolvedValue(undefined)
+  h.startMihomoConnections.mockReset().mockResolvedValue(undefined)
+  h.startMihomoLogs.mockReset().mockResolvedValue(undefined)
+  h.startMihomoMemory.mockReset().mockResolvedValue(undefined)
+  h.stopMihomoConnections.mockReset()
+  h.stopMihomoTraffic.mockReset()
+  h.stopMihomoLogs.mockReset()
+  h.stopMihomoMemory.mockReset()
+  h.cleanupWindowsNamedPipes.mockReset().mockResolvedValue(undefined)
   h.getAppConfig.mockReset().mockResolvedValue({
     core: 'mihomo',
     autoSetDNS: true,
@@ -312,6 +402,195 @@ describe('completeCoreStartup', () => {
     await expect(completeCoreStartup('info')).rejects.toThrow('core not ready')
 
     expect(h.events).toEqual(['groupsUpdated', 'rulesUpdated'])
+  })
+})
+
+describe('core startup readiness', () => {
+  it('completes startup when API and provider lines arrive in the same chunk', async () => {
+    const { startCore } = await import('./manager')
+    const ready = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+    const transport = process.platform === 'win32' ? 'pipe' : 'unix'
+    coreProcs[0].stdout.emit(
+      'data',
+      Buffer.from(
+        `RESTful API ${transport} listening at /test/mihomo.sock\nStart initial compatible provider default\n`
+      )
+    )
+
+    const startPromises = await ready
+    expect(startPromises).toHaveLength(1)
+    await startPromises[0]
+
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(h.events).toEqual(['groupsUpdated', 'rulesUpdated'])
+  })
+
+  it('detects readiness when API and provider lines are split across chunks', async () => {
+    const { startCore } = await import('./manager')
+    const ready = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+    const transport = process.platform === 'win32' ? 'pipe' : 'unix'
+    coreProcs[0].stdout.emit('data', Buffer.from(`RESTful API ${transport} list`))
+    coreProcs[0].stdout.emit(
+      'data',
+      Buffer.from('ening at /test/mihomo.sock\nStart initial compatible ')
+    )
+    coreProcs[0].stdout.emit('data', Buffer.from('provider default\n'))
+
+    const startPromises = await ready
+    await startPromises[0]
+
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(h.events).toEqual(['groupsUpdated', 'rulesUpdated'])
+  })
+
+  it('completes once when provider readiness precedes duplicate lines and API readiness repeats', async () => {
+    const { startCore } = await import('./manager')
+    const ready = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+    emitProviderReady(coreProcs[0])
+    emitProviderReady(coreProcs[0])
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+
+    emitApiReady(coreProcs[0])
+    emitApiReady(coreProcs[0])
+    const startPromises = await ready
+    await startPromises[0]
+
+    expect(h.waitForCoreReady).toHaveBeenCalledTimes(1)
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+  })
+
+  it('rejects startup and kills the core when API streams fail to initialize', async () => {
+    h.waitForCoreReady.mockRejectedValue(new Error('api unreachable'))
+    const { startCore } = await import('./manager')
+    const ready = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+
+    emitApiReady(coreProcs[0])
+    await expect(ready).rejects.toThrow('api unreachable')
+
+    expect(coreProcs[0].killed).toBe(true)
+    expect(coreProcs[0].signalCode).toBe('SIGINT')
+    expect(coreProcs[0].stdout.listenerCount('data')).toBe(0)
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+  })
+
+  it('settles startup cleanly when the core closes before provider readiness', async () => {
+    const { beginCoreInitialization, startCoreForStartup } = await import('./manager')
+    beginCoreInitialization()
+    const ready = startCoreForStartup()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    emitApiReady(coreProcs[0])
+
+    const startPromises = await ready
+    const startupTask = startPromises[0]
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+
+    h.cleanupSocketFile.mockClear()
+    coreProcs[0].emit('close', 1, null)
+    await expect(startupTask).resolves.toBeUndefined()
+    await vi.waitFor(() => expect(h.cleanupSocketFile).toHaveBeenCalled())
+
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(coreProcs[0].stdout.listenerCount('data')).toBe(1)
+  })
+
+  it('settles startup cleanly when stopCore cancels it before provider readiness', async () => {
+    const { startCore, stopCore } = await import('./manager')
+    const ready = startCore()
+    await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+    emitApiReady(coreProcs[0])
+
+    const startPromises = await ready
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+
+    await stopCore()
+    await expect(startPromises[0]).resolves.toBeUndefined()
+
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(coreProcs[0].killed).toBe(true)
+    expect(coreProcs[0].stdout.listenerCount('data')).toBe(0)
+  })
+})
+
+describe('post-up startup', () => {
+  it('starts API streams and completes startup when the post-up hook fires', async () => {
+    const { starting } = await startPostUpCore()
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(h.waitForCoreReady).not.toHaveBeenCalled()
+
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'debug' })
+    triggerPostUpHook()
+    const startPromises = await starting
+    expect(startPromises).toHaveLength(1)
+    await startPromises[0]
+
+    expect(h.waitForCoreReady).toHaveBeenCalledTimes(1)
+    expect(h.startMihomoTraffic).toHaveBeenCalledTimes(1)
+    expect(h.startMihomoConnections).toHaveBeenCalledTimes(1)
+    expect(h.startMihomoLogs).toHaveBeenCalledTimes(1)
+    expect(h.startMihomoMemory).toHaveBeenCalledTimes(1)
+    expect(h.patchMihomoConfig).toHaveBeenCalledTimes(1)
+    expect(h.patchMihomoConfig).toHaveBeenCalledWith({ 'log-level': 'debug' })
+    expect(fsWatchers[0].close).toHaveBeenCalled()
+  })
+
+  it('handles a failed log-level restore without an unhandled rejection', async () => {
+    h.patchMihomoConfig.mockRejectedValue(new Error('core not ready'))
+    const { starting } = await startPostUpCore()
+
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'debug' })
+    triggerPostUpHook()
+    const startPromises = await starting
+    await expect(startPromises[0]).resolves.toBeUndefined()
+
+    expect(h.warn).toHaveBeenCalledWith(
+      'Failed to complete core startup',
+      expect.objectContaining({ message: 'core not ready' })
+    )
+    expect(h.events).toEqual(['groupsUpdated', 'rulesUpdated'])
+  })
+
+  it('cleans up the post-up watcher and timeout when stopCore cancels startup', async () => {
+    vi.useFakeTimers()
+    h.getAppConfig.mockResolvedValue({
+      core: 'mihomo',
+      autoSetDNS: true,
+      diffWorkDir: false,
+      mihomoCpuPriority: 'PRIORITY_NORMAL',
+      coreStartupMode: 'post-up',
+      testProfileOnStart: false
+    })
+    const { startCore, stopCore } = await import('./manager')
+    const starting = startCore()
+    await settleMicrotasks()
+
+    expect(coreProcs).toHaveLength(1)
+    expect(fsWatchers).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(1)
+
+    const startingRejection = expect(starting).rejects.toThrow('cancelled by a stop request')
+    await stopCore()
+    await startingRejection
+
+    expect(fsWatchers[0].close).toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('initCoreWatcher', () => {
+  it('does not register the removed restartCore IPC listener', async () => {
+    const { initCoreWatcher } = await import('./manager')
+    initCoreWatcher()
+
+    expect(h.chokidarWatch).toHaveBeenCalledTimes(1)
+    expect(h.ipcMainOn).not.toHaveBeenCalled()
+    expect(h.ipcMainRemoveAllListeners).not.toHaveBeenCalled()
   })
 })
 
@@ -821,7 +1100,7 @@ describe('Linux Helper lifecycle, detach/attach, and TUN elevation restart', () 
     // Detach failure keeps active lease alive instead of orphaning streams
     h.helperClient.detach.mockRejectedValueOnce(new Error('detach failed'))
     await expect(keepCoreAlive()).resolves.toBe(false)
-    expect(h.safeShowErrorBox).toHaveBeenCalledTimes(1)
+    expect(h.showErrorBoxAsync).toHaveBeenCalledTimes(1)
     expect(streamAborted).toBe(false)
 
     // In-place detach succeeds without spawning a detached DirectCoreLauncher

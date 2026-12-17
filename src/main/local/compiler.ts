@@ -97,9 +97,9 @@ export function compileLocalConfig(draft: LocalDraft): LocalPreview {
         if (!Number.isSafeInteger(source.interval) || source.interval < 0)
           errors.push(`订阅 ${source.name}: 更新间隔必须是非负整数`)
         providers[source.name] = {
-          ...(source.ageSecretKey ? { 'age-secret-key': source.ageSecretKey } : {}),
           ...(source.proxy ? { proxy: source.proxy } : {}),
           ...structuredClone(source.providerOptions || {}),
+          ...(source.ageSecretKey ? { 'age-secret-key': source.ageSecretKey } : {}),
           type: 'http',
           url: source.url,
           interval: source.interval,
@@ -108,9 +108,17 @@ export function compileLocalConfig(draft: LocalDraft): LocalPreview {
             'additional-prefix': source.prefix
           },
           header: {
+            ...(isObject(source.providerOptions?.header)
+              ? Object.fromEntries(
+                  Object.entries(source.providerOptions.header).filter(
+                    ([key]) =>
+                      !(source.userAgent && key.toLowerCase() === 'user-agent') &&
+                      !(source.authorization && key.toLowerCase() === 'authorization')
+                  )
+                )
+              : {}),
             ...(source.userAgent ? { 'User-Agent': [source.userAgent] } : {}),
-            ...(source.authorization ? { Authorization: [source.authorization] } : {}),
-            ...(isObject(source.providerOptions?.header) ? source.providerOptions.header : {})
+            ...(source.authorization ? { Authorization: [source.authorization] } : {})
           }
         }
       } else if (source.mode === 'inline')

@@ -118,16 +118,24 @@ interface IpcApi {
   getRuleStr: (id: string) => Promise<string>
   setRuleStr: (id: string, str: string) => Promise<void>
   getLocalConfig: (id?: string) => Promise<import('../../../shared/local-config').LocalDraft>
-  getLocalNode: (name?: string) => Promise<import('../../../shared/local-config').LocalObject>
-  createLocalNodes: (values: import('../../../shared/local-config').LocalObject[]) => Promise<void>
+  getLocalNode: (
+    name?: string,
+    id?: string
+  ) => Promise<import('../../../shared/local-config').LocalObject>
+  createLocalNodes: (
+    values: import('../../../shared/local-config').LocalObject[],
+    id?: string
+  ) => Promise<void>
   saveLocalNode: (
     name: string,
     value: import('../../../shared/local-config').LocalObject,
-    expected: import('../../../shared/local-config').LocalObject
+    expected: import('../../../shared/local-config').LocalObject,
+    id?: string
   ) => Promise<void>
   removeLocalNode: (
     name: string,
-    expected: import('../../../shared/local-config').LocalObject
+    expected: import('../../../shared/local-config').LocalObject,
+    id?: string
   ) => Promise<void>
   getLocalRulesEditor: () => Promise<import('../../../shared/local-config').LocalRuleEditor>
   saveLocalRules: (
@@ -164,9 +172,9 @@ interface IpcApi {
     expected?: import('../../../shared/local-config').LocalObject
   ) => Promise<void>
   previewLocalConfig: (id?: string) => Promise<import('../../../shared/local-config').LocalPreview>
-  exportLocalConfig: () => Promise<
-    import('../../../shared/local-config').LocalPreview & { path?: string }
-  >
+  exportLocalConfig: (
+    id?: string
+  ) => Promise<import('../../../shared/local-config').LocalPreview & { path?: string }>
   getFilePath: (ext: string[], title?: string, filterName?: string) => Promise<string[] | undefined>
   readTextFile: (filePath: string) => Promise<string>
   readImageFileDataURL: (filePath: string) => Promise<string>
@@ -180,9 +188,7 @@ interface IpcApi {
   quitWithoutCore: () => Promise<void>
   // System
   triggerSysProxy: (enable: boolean) => Promise<void>
-  checkTunPermissions: () => Promise<boolean>
   grantTunPermissions: () => Promise<void>
-  manualGrantCorePermition: () => Promise<void>
   checkAdminPrivileges: () => Promise<boolean>
   restartAsAdmin: () => Promise<void>
   checkMihomoCorePermissions: () => Promise<boolean>
@@ -230,6 +236,12 @@ interface IpcApi {
   subStoreFrontendPort: () => Promise<number>
   subStoreSubs: () => Promise<ISubStoreSub[]>
   subStoreCollections: () => Promise<ISubStoreSub[]>
+  shouldUseSubStoreNativeView: () => Promise<boolean>
+  showSubStoreView: (
+    url: string,
+    bounds: { x: number; y: number; width: number; height: number }
+  ) => Promise<boolean>
+  hideSubStoreView: () => Promise<void>
   // Theme
   resolveThemes: () => Promise<{ key: string; label: string; content: string }[]>
   fetchThemes: () => Promise<void>
@@ -384,9 +396,7 @@ export const {
   quitWithoutCore,
   // System
   triggerSysProxy,
-  checkTunPermissions,
   grantTunPermissions,
-  manualGrantCorePermition,
   checkAdminPrivileges,
   restartAsAdmin,
   checkMihomoCorePermissions,
@@ -428,6 +438,9 @@ export const {
   subStoreFrontendPort,
   subStoreSubs,
   subStoreCollections,
+  shouldUseSubStoreNativeView,
+  showSubStoreView,
+  hideSubStoreView,
   // Theme
   resolveThemes,
   fetchThemes,
