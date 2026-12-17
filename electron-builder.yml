@@ -5,6 +5,7 @@ directories:
 files:
   - 'out/**/*'
   - 'resources/*.png'
+  - '!services/**'
   - '!**/*.map'
   - '!**/*.{ts,tsx,mts,cts}'
   - '!**/*.{test,spec}.{js,cjs,mjs,jsx}'
@@ -118,6 +119,8 @@ pacman:
   fpm:
     - --pacman-compression
     - zstd
+    - --after-upgrade
+    - build/linux/postinst
   depends:
     - alsa-lib
     - gtk3

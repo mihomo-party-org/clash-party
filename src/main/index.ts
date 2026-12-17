@@ -19,13 +19,7 @@ import {
   initCoreWatcher
 } from './core/manager'
 import { createTray } from './resolve/tray'
-import {
-  init,
-  initBasic,
-  safeShowErrorBox,
-  showErrorBoxAsync,
-  startSubStoreServices
-} from './utils/init'
+import { init, initBasic, showErrorBoxAsync, startSubStoreServices } from './utils/init'
 import { initShortcut } from './resolve/shortcut'
 import { initProfileUpdater } from './core/profileUpdater'
 import { startMonitor } from './resolve/trafficMonitor'
@@ -120,7 +114,7 @@ async function initApp(): Promise<void> {
 }
 
 initApp().catch((e) => {
-  safeShowErrorBox('common.error.initFailed', `${e}`)
+  showErrorBoxAsync('common.error.initFailed', `${e}`)
   app.quit()
 })
 
@@ -246,7 +240,7 @@ const initPromise = (async () => {
       await initI18n({ lng: cfg.language })
       return cfg
     } catch (e) {
-      safeShowErrorBox('common.error.initFailed', `${e}`)
+      showErrorBoxAsync('common.error.initFailed', `${e}`)
       app.quit()
       throw e
     }
@@ -275,7 +269,7 @@ async function ensureNoHighPrivilegeCore(isAdmin: boolean): Promise<boolean> {
         await restartAsAdmin(false)
         app.exit(0)
       } catch (error) {
-        safeShowErrorBox('common.error.adminRequired', `${error}`)
+        showErrorBoxAsync('common.error.adminRequired', `${error}`)
         app.exit(1)
       }
     } else {
@@ -344,7 +338,6 @@ app
         mainLogger.error('Failed to initialize background services', error)
       })
 
-    let coreStarted = false
     const coreStartPromise = (async (): Promise<void> => {
       if (!(await startupSafetyPromise)) {
         completeCoreInitialization(false)
@@ -356,6 +349,7 @@ app
         const startPromises = await startCoreForStartup()
         void Promise.allSettled(startPromises)
           .then(async () => {
+            mainWindow?.webContents.send('core-started')
             await Promise.allSettled([
               initProfileUpdater().catch((e) =>
                 mainLogger.warn('Failed to init profile updater', e)
@@ -369,7 +363,6 @@ app
             ])
           })
           .catch((e) => mainLogger.warn('Failed post-core startup tasks', e))
-        coreStarted = true
       } catch (e) {
         showErrorBoxAsync('mihomo.error.coreStartFailed', `${e}`)
       } finally {
@@ -433,16 +426,12 @@ app
     void runtimeInitPromise
     await Promise.all([coreStartPromise, monitorPromise])
 
-    if (coreStarted) {
-      mainWindow?.webContents.send('core-started')
-    }
-
     app.on('activate', () => {
       showMainWindow()
     })
   })
   .catch((error) => {
     mainLogger.error('Application startup failed', error)
-    safeShowErrorBox('common.error.initFailed', `${error}`)
+    showErrorBoxAsync('common.error.initFailed', `${error}`)
     app.quit()
   })

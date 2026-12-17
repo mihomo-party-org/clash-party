@@ -14,9 +14,30 @@ fi
 
 chmod 4755 '/opt/clash-party/chrome-sandbox' 2>/dev/null || true
 
-chmod +sx /opt/clash-party/resources/sidecar/mihomo 2>/dev/null || true
-chmod +sx /opt/clash-party/resources/sidecar/mihomo-alpha 2>/dev/null || true
-chmod +sx /opt/clash-party/resources/sidecar/mihomo-smart 2>/dev/null || true
+for dir in \
+    '/opt/clash-party' \
+    '/opt/clash-party/resources' \
+    '/opt/clash-party/resources/sidecar' \
+    '/opt/clash-party/resources/helper'; do
+    [ -d "$dir" ] && chmod 0755 "$dir" 2>/dev/null || true
+done
+
+for bin in \
+    '/opt/clash-party/resources/sidecar/mihomo' \
+    '/opt/clash-party/resources/sidecar/mihomo-alpha' \
+    '/opt/clash-party/resources/sidecar/mihomo-smart' \
+    '/opt/clash-party/resources/helper/clash-party-helper'; do
+    if [ -f "$bin" ]; then
+        chmod a-s "$bin" 2>/dev/null || true
+        chmod 0755 "$bin" 2>/dev/null || true
+    fi
+done
+
+if command -v systemctl >/dev/null 2>&1 && [ -f /etc/systemd/system/clash-party-helper.service ] && [ -x /opt/clash-party/resources/helper/clash-party-helper ]; then
+    if grep -Fq '/opt/clash-party/' /etc/systemd/system/clash-party-helper.service 2>/dev/null; then
+        /opt/clash-party/resources/helper/clash-party-helper refresh-unit 2>/dev/null || true
+    fi
+fi
 
 if hash update-mime-database 2>/dev/null; then
     update-mime-database /usr/share/mime || true

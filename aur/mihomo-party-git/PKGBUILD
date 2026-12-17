@@ -9,7 +9,7 @@ license=('GPL3')
 conflicts=("$_pkgname" "$_pkgname-bin" "$_pkgname-electron" "$_pkgname-electron-bin")
 depends=('gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core' 'util-linux-libs' 'libsecret')
 optdepends=('libappindicator-gtk3: Allow mihomo-party to extend a menu via Ayatana indicators in Unity, KDE or Systray (GTK+ 3 library).')
-makedepends=('nodejs' 'pnpm' 'jq' 'libxcrypt-compat')
+makedepends=('nodejs' 'pnpm' 'cargo' 'jq' 'libxcrypt-compat')
 install=$_pkgname.install
 source=("${_pkgname}.sh" "git+$url.git")
 sha256sums=("242609b1259e999e944b7187f4c03aacba8134a7671ff3a50e2e246b4c4eff48" "SKIP")
@@ -38,10 +38,16 @@ package() {
 	cd $srcdir/${_pkgname}/dist
     bsdtar -xf clash-party-linux-$(jq '.version' $srcdir/${_pkgname}/package.json | tr -d 'v"')*.deb
     bsdtar -xf data.tar.xz -C "${pkgdir}/"
-    chmod +x ${pkgdir}/opt/clash-party/mihomo-party
-    chmod +sx ${pkgdir}/opt/clash-party/resources/sidecar/mihomo
-    chmod +sx ${pkgdir}/opt/clash-party/resources/sidecar/mihomo-alpha
-    chmod +sx ${pkgdir}/opt/clash-party/resources/sidecar/mihomo-smart
+    chmod -R go-w "${pkgdir}/opt/clash-party"
+    for bin in \
+        "${pkgdir}/opt/clash-party/mihomo-party" \
+        "${pkgdir}/opt/clash-party/resources/sidecar/mihomo" \
+        "${pkgdir}/opt/clash-party/resources/sidecar/mihomo-alpha" \
+        "${pkgdir}/opt/clash-party/resources/sidecar/mihomo-smart" \
+        "${pkgdir}/opt/clash-party/resources/helper/clash-party-helper"; do
+        chmod a-s "$bin"
+        chmod 0755 "$bin"
+    done
     install -Dm755 "${srcdir}/../${_pkgname}.sh" "${pkgdir}/usr/bin/${_pkgname}"
     sed -i '3s!/opt/clash-party/mihomo-party!mihomo-party!' "${pkgdir}/usr/share/applications/${_pkgname}.desktop"
 

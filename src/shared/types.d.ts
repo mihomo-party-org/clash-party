@@ -774,3 +774,16 @@ interface IAppInfo {
   name: string
   icon: string
 }
+
+interface ITunElevationStatus {
+  platform: NodeJS.Platform
+  core: string
+  mode: 'service' | 'setuid' | 'admin' | 'unsupported'
+  authorized: boolean
+  serviceReady?: boolean
+}
+
+interface ISudoPasswordPrompt {
+  requestId: string
+  command: string
+}

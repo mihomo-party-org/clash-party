@@ -1,15 +1,49 @@
 #!/bin/bash
 
+should_cleanup=false
 case "$1" in
-  remove|purge|0)
+    remove|purge|0)
+        should_cleanup=true
+        ;;
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear|1|2)
+        should_cleanup=false
+        ;;
+    *)
+        # fpm maps afterRemove to pacman post_remove(), where $1 is <old_version>
+        # and package files have already been removed from /opt/clash-party.
+        if [ ! -e '/opt/clash-party/mihomo-party' ]; then
+            should_cleanup=true
+        fi
+        ;;
+esac
+
+if [ "$should_cleanup" = true ]; then
     if type update-alternatives >/dev/null 2>&1; then
         update-alternatives --remove 'clash-party' '/opt/clash-party/mihomo-party' 2>/dev/null || true
     fi
-    
+
     [ -L '/usr/bin/clash-party' ] && rm -f '/usr/bin/clash-party'
 
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable --now clash-party-helper.socket clash-party-helper.service 2>/dev/null || true
+    fi
+    rm -f /etc/systemd/system/clash-party-helper.socket \
+          /etc/systemd/system/clash-party-helper.service
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload 2>/dev/null || true
+        systemctl reset-failed clash-party-helper.socket clash-party-helper.service 2>/dev/null || true
+    fi
+    for d in /run/clash-party/core-*; do
+        [ -d "$d" ] && [ ! -L "$d" ] && rm -f "$d"/mihomo-*.sock
+    done
+    rm -f /run/clash-party/helper.sock \
+          /var/lib/clash-party/clash-party-helper \
+          /var/lib/clash-party/cores/mihomo*
+    rmdir /run/clash-party/core-* /run/clash-party \
+          /var/lib/clash-party/cores /var/lib/clash-party 2>/dev/null || true
+
     if hash update-mime-database 2>/dev/null; then
-      update-mime-database /usr/share/mime || true
+        update-mime-database /usr/share/mime || true
     fi
 
     if hash update-desktop-database 2>/dev/null; then
@@ -22,8 +56,4 @@ case "$1" in
             [ -d "$dir" ] && gtk-update-icon-cache -f -t "$dir" 2>/dev/null || true
         done
     fi
-    ;;
-  *)
-    # others
-    ;;
-esac
+fi
