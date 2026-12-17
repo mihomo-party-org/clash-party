@@ -1,10 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, readFileSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 
 const h = vi.hoisted(() => ({
   profile: {} as Record<string, unknown>,
   controled: {} as Record<string, unknown>,
   overrides: {} as Record<string, string>,
+  jsOverrides: new Set<string>(),
+  logDir: '',
+  logFile: '',
   written: ''
 }))
 
@@ -15,14 +21,14 @@ vi.mock('../config', () => ({
   getProfile: async () => structuredClone(h.profile),
   getControledMihomoConfig: async () => h.controled,
   getOverrideConfig: async () => ({ items: [] }),
-  getOverrideItem: async (id: string) => ({ id, ext: 'yaml' }),
+  getOverrideItem: async (id: string) => ({ id, ext: h.jsOverrides.has(id) ? 'js' : 'yaml' }),
   getOverride: async (id: string) => h.overrides[id]
 }))
 vi.mock('../utils/dirs', () => ({
   mihomoWorkConfigPath: () => '/work/config.yaml',
   mihomoProfileWorkDir: () => '/work/sub',
   mihomoWorkDir: () => '/work',
-  overridePath: () => '/override/x.log',
+  overridePath: () => h.logFile,
   rulePath: () => '/nonexistent/rules/sub.yaml'
 }))
 vi.mock('../utils/logger', () => ({
@@ -54,11 +60,18 @@ beforeEach(() => {
   vi.resetModules()
   h.written = ''
   h.overrides = {}
+  h.jsOverrides = new Set()
+  h.logDir = mkdtempSync(join(tmpdir(), 'factory-override-'))
+  h.logFile = join(h.logDir, 'override.log')
   h.profile = { proxies: [], rules: [] }
   // What the TUN page stores when its exclude list was never filled in.
   h.controled = {
     tun: { enable: true, stack: 'mixed', 'dns-hijack': ['any:53'], 'route-exclude-address': [] }
   }
+})
+
+afterEach(() => {
+  rmSync(h.logDir, { recursive: true, force: true })
 })
 
 describe('TUN route-exclude-address', () => {
@@ -138,5 +151,54 @@ describe('TUN route-exclude-address', () => {
     const tun = await generatedTun()
 
     expect(tun).not.toHaveProperty('route-exclude-address')
+  })
+})
+
+describe('JS override script', () => {
+  function addJsOverride(id: string, lines: string[]): void {
+    // 不以换行结尾，和从订阅链接导入或其他编辑器保存的脚本一致
+    h.overrides[id] = lines.join('\n')
+    h.jsOverrides.add(id)
+  }
+
+  async function generatedConfig(): Promise<Record<string, unknown>> {
+    const { generateProfile } = await import('./factory')
+    await generateProfile()
+    return parse(h.written) as Record<string, unknown>
+  }
+
+  function expectScriptApplied(): void {
+    const log = readFileSync(h.logFile, 'utf-8')
+    expect(log).toContain('脚本执行成功')
+    expect(log).not.toContain('[exception]')
+  }
+
+  it('applies an arrow-function main when the script has no trailing newline', async () => {
+    addJsOverride('arrow', [
+      'const main = (config) => {',
+      "  config['mixed-port'] = 7890",
+      '  return config',
+      '}'
+    ])
+
+    const config = await generatedConfig()
+
+    expect(config['mixed-port']).toBe(7890)
+    expectScriptApplied()
+  })
+
+  it('applies main when the last line of the script is a // comment', async () => {
+    addJsOverride('comment', [
+      'function main(config) {',
+      "  config['mixed-port'] = 7891",
+      '  return config',
+      '}',
+      '// end of script'
+    ])
+
+    const config = await generatedConfig()
+
+    expect(config['mixed-port']).toBe(7891)
+    expectScriptApplied()
   })
 })
