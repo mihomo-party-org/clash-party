@@ -1,4 +1,5 @@
-import { createServer, request, type Server } from 'node:http'
+import { createServer, request, Server } from 'node:http'
+import { createConnection } from 'node:net'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -1062,6 +1063,31 @@ describe('real HTTP MCP transport', () => {
     expect(output.status).toBe(413)
     expect(output.text).toContain('MCP request is too large')
     expect(backend.showMessageBox).not.toHaveBeenCalled()
+  })
+
+  it('disconnects incomplete requests and restarts on the same port on Node 16', async () => {
+    const original = Server.prototype.closeAllConnections
+    Object.defineProperty(Server.prototype, 'closeAllConnections', { value: undefined })
+    try {
+      const { port } = await httpEndpoint(true)
+      const { startMcpServer, stopMcpServer } = await import('./index')
+      const socket = createConnection(port, '127.0.0.1')
+      try {
+        await new Promise<void>((resolve, reject) => {
+          socket.once('error', reject)
+          socket.once('connect', resolve)
+        })
+        socket.write('POST /mcp HTTP/1.1\r\n')
+        const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
+        await stopMcpServer()
+        await closed
+        await startMcpServer({ mcpPort: port, mcpToken: 'new-token' } as IAppConfig)
+      } finally {
+        socket.destroy()
+      }
+    } finally {
+      Server.prototype.closeAllConnections = original
+    }
   })
 
   it('limits unfinished HTTP requests in the production listener and shuts down promptly', async () => {

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'util'
 import type { LocalDraft, LocalObject } from '../../shared/local-config'
 import { parse, stringify } from '../utils/yaml'
+import { cloneLocal } from './clone'
 import { isObject } from './compiler'
 import { renameReferences } from './rename'
 
@@ -29,7 +30,7 @@ export function updateLocalGroup(
   if (groups.some((group, i) => i !== index && group.name === nextName)) {
     throw new Error(`代理组名称已存在: ${nextName}`)
   }
-  groups[index] = { ...structuredClone(value), name: nextName }
+  groups[index] = { ...cloneLocal(value), name: nextName }
   const next = { ...draft, modules: { ...draft.modules, 'proxy-groups': stringify(groups) } }
   return nextName === name ? next : renameReferences(next, name, nextName)
 }
@@ -43,7 +44,7 @@ export function addLocalGroup(draft: LocalDraft, value: LocalObject): LocalDraft
     ...draft,
     modules: {
       ...draft.modules,
-      'proxy-groups': stringify([...groups, { ...structuredClone(value), name }])
+      'proxy-groups': stringify([...groups, { ...cloneLocal(value), name }])
     }
   }
 }

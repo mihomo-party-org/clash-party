@@ -1,5 +1,6 @@
 import './web-apis'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { Socket } from 'node:net'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { createLogger } from '../utils/logger'
 import { hasValidBearerToken, isLoopbackAddress, isTrustedLocalRequest } from './security'
@@ -127,6 +128,17 @@ export async function startMcpServer(config: IAppConfig): Promise<void> {
       .catch(() => jsonRpcError(res, 500, 'MCP request failed'))
       .finally(() => activeRequests--)
   })
+  // Electron 22 embeds Node 16, which lacks Server.closeAllConnections().
+  if (typeof nextServer.closeAllConnections !== 'function') {
+    const sockets = new Set<Socket>()
+    nextServer.on('connection', (socket) => {
+      sockets.add(socket)
+      socket.once('close', () => sockets.delete(socket))
+    })
+    nextServer.closeAllConnections = () => {
+      for (const socket of sockets) socket.destroy()
+    }
+  }
   nextServer.requestTimeout = 15000
   nextServer.headersTimeout = 10000
   nextServer.on('error', () => {

@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'util'
 import type { LocalDraft } from '../../shared/local-config'
 import { parse, stringify } from '../utils/yaml'
+import { cloneLocal } from './clone'
 import { isObject, ruleParts } from './compiler'
 
 export function renameReferences(draft: LocalDraft, before: string, after: string): LocalDraft {
-  const next = structuredClone(draft)
+  const next = cloneLocal(draft)
   const rename = (value: unknown): unknown => (value === before ? after : value)
   const rewriteRule = (value: unknown): unknown => {
     if (typeof value !== 'string') return value
@@ -32,7 +33,7 @@ export function renameReferences(draft: LocalDraft, before: string, after: strin
   }
   for (const key of Object.keys(next.modules)) {
     const value: unknown = parse(next.modules[key])
-    let updated = structuredClone(value)
+    let updated = cloneLocal(value)
     if (key === 'rules' && Array.isArray(updated)) updated = updated.map(rewriteRule)
     else if (key === 'sub-rules' && isObject(updated)) {
       for (const name of Object.keys(updated)) {
@@ -43,7 +44,7 @@ export function renameReferences(draft: LocalDraft, before: string, after: strin
   }
   visit(next.preserved)
   next.sources = next.sources.map((source) => {
-    const updated = structuredClone(source)
+    const updated = cloneLocal(source)
     visit(updated)
     return updated
   })
