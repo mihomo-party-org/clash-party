@@ -96,6 +96,9 @@ importers:
       '@heroui/react':
         specifier: ^2.8.10
         version: 2.8.10(@react-spectrum/provider@3.11.1(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react@19.3.3)(framer-motion@12.43.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)
+      '@mattbusel/throng-review':
+        specifier: https://github.com/Mattbusel/throng/releases/download/review-npm-v0.1.0/mattbusel-throng-review-0.1.0.tgz
+        version: https://github.com/Mattbusel/throng/releases/download/review-npm-v0.1.0/mattbusel-throng-review-0.1.0.tgz
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(vite@7.3.8(@types/node@26.6.11)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)(yaml@2.9.1))
@@ -1460,6 +1463,12 @@ packages:
   '@malept/flatpak-bundler@0.4.0':
     resolution: {integrity: sha512-9QOtNffcOF/c1seMCDnjckb3R9WHcG34tky+FHpNKKCW0wc/scYLwMtO+ptyGUfMW0/b/n4qRiALlaFHc9Oj7Q==}
     engines: {node: '>= 10.0.0'}
+
+  '@mattbusel/throng-review@https://github.com/Mattbusel/throng/releases/download/review-npm-v0.1.0/mattbusel-throng-review-0.1.0.tgz':
+    resolution: {integrity: sha512-yKY5logKllQvfCvjvfFeIIAqLTHr/1HO0eGgQMmxSTtEcibQvayz88xgu1byq4fuakAsCZyKjBYVFZV73ryYUw==, tarball: https://github.com/Mattbusel/throng/releases/download/review-npm-v0.1.0/mattbusel-throng-review-0.1.0.tgz}
+    version: 0.1.0
+    engines: {node: '>=20'}
+    hasBin: true
 
   '@modelcontextprotocol/sdk@1.32.2':
     resolution: {integrity: sha512-SWsVtH/0vULSQStoZ6xxH2K09Li8fXYTMC64ZeogCdpZ3XSi1eCPOByV1OpuJxuI3OcmHhosDWYyii07tpPsLw==}
@@ -7667,6 +7676,8 @@ snapshots:
       tmp-promise: 3.0.3
     transitivePeerDependencies:
       - supports-color
+
+  '@mattbusel/throng-review@https://github.com/Mattbusel/throng/releases/download/review-npm-v0.1.0/mattbusel-throng-review-0.1.0.tgz': {}
 
   '@modelcontextprotocol/sdk@1.32.2(zod@4.6.7)':
     dependencies:
