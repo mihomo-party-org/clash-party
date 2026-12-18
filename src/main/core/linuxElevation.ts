@@ -67,18 +67,16 @@ export function submitSudoPassword(requestId: string, password: string | null): 
 async function defaultSudoPasswordPrompt(
   request: SudoPasswordPromptRequest
 ): Promise<string | null> {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    try {
-      await createWindow()
-    } catch {
-      return null
-    }
+  showMainWindow()
+  try {
+    await createWindow()
+  } catch {
+    return null
   }
   const win = mainWindow
   if (!win || win.isDestroyed()) {
     return null
   }
-  showMainWindow()
 
   return new Promise<string | null>((resolve) => {
     const cleanup = (): void => {

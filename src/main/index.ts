@@ -151,6 +151,7 @@ function queueLaunchTarget(target: LaunchTarget): void {
       }
 
       try {
+        showMainWindow()
         await createWindow()
         const window = mainWindow
         if (!window || window.isDestroyed()) throw new Error('Main window is unavailable')
@@ -158,9 +159,9 @@ function queueLaunchTarget(target: LaunchTarget): void {
           window.webContents.isLoadingMainFrame() || window.webContents.getURL() === ''
             ? new Promise<void>((resolve) => window.webContents.once('did-finish-load', resolve))
             : Promise.resolve()
-        showMainWindow()
         const payload = await readPluginFile(target.value)
         await rendererReady
+        if (window.isDestroyed()) throw new Error('Main window is unavailable')
         window.webContents.send('openPluginFile', payload)
       } catch (e) {
         showErrorBoxAsync('plugins.previewFailed', `${e}`)
