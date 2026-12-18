@@ -278,6 +278,38 @@ describe('remote profile candidate validation', () => {
     expect(mocks.hotReload).not.toHaveBeenCalled()
   })
 
+  it('uses current provider headers for import and refresh (#2374)', async () => {
+    const url = 'https://example.test/private'
+    const header = { Accept: ['application/vnd.github.raw+json'] }
+    const providerOptions: { header?: typeof header } = { header }
+    const getLocalConfig = vi.fn(async () => ({
+      sources: [{ profileId: 'remote', providerOptions }]
+    }))
+    vi.doMock('../local/service', () => ({ configureLocalSource: vi.fn(), getLocalConfig }))
+    try {
+      const item = { ...(await requireProfileItem('remote')), url, authToken: 'Bearer test' }
+      const expected = expect.objectContaining({
+        headers: expect.objectContaining({ ...header, Authorization: 'Bearer test' })
+      })
+      await addProfileItem(item, { mode: 'group', providerOptions })
+      expect(mocks.axiosGet).toHaveBeenCalledWith(url, expected)
+      await updateProfileItem({
+        ...item,
+        nodeSource: { localProfileId: 'local', name: 'Private', prefix: '', mode: 'http' }
+      })
+      mocks.axiosGet.mockClear()
+      await addProfileItem(await requireProfileItem('remote'))
+      expect(getLocalConfig).toHaveBeenCalledWith('local')
+      expect(mocks.axiosGet).toHaveBeenCalledWith(url, expected)
+
+      delete providerOptions.header
+      await addProfileItem(await requireProfileItem('remote'))
+      expect(mocks.axiosGet.mock.calls.at(-1)?.[1].headers).not.toHaveProperty('Accept')
+    } finally {
+      vi.doUnmock('../local/service')
+    }
+  })
+
   it('replaces the profile only after semantic validation succeeds', async () => {
     await createProfile({
       id: 'remote',
