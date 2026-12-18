@@ -4,6 +4,8 @@ import { execFile } from 'child_process'
 import { isAbsolute, join, relative, resolve } from 'path'
 import { promisify } from 'util'
 import { randomBytes } from 'crypto'
+import { Agent, globalAgent } from 'https'
+import { createSecureContext } from 'tls'
 import { tmpdir } from 'os'
 import { app } from 'electron'
 import i18next from 'i18next'
@@ -35,6 +37,20 @@ import { getControledMihomoConfig } from './controledMihomo'
 import { getPluginItem, pluginSchedule } from './plugin'
 import { runtimeConfigWriteQueue } from './runtimeConfigQueue'
 
+// Electron's Node TLS stack supports the hybrid group but may not advertise it by
+// default. Keep the existing groups for servers that only support classic ECDHE.
+function createSubscriptionAgent(): Agent | undefined {
+  const ecdhCurve = 'X25519MLKEM768:X25519:P-256:P-384'
+  try {
+    // Agent defers group validation until connect. Probe once, not on request failure.
+    createSecureContext({ ecdhCurve })
+  } catch {
+    return undefined
+  }
+  return new Agent({ ...globalAgent.options, ecdhCurve })
+}
+
+const subscriptionAgent = createSubscriptionAgent()
 const profileLogger = createLogger('Profile')
 const execFilePromise = promisify(execFile)
 
@@ -546,6 +562,7 @@ async function fetchAndValidateSubscription(options: FetchOptions): Promise<Fetc
   let res: AxiosResponse<string>
   try {
     res = await axios.get<string>(requestUrl, {
+      httpsAgent: subscriptionAgent,
       headers,
       responseType: 'text',
       timeout,
@@ -801,6 +818,7 @@ export async function getProfileImportInfo(
       : subscriptionTimeout
   const request = (requestProxy: typeof proxy) =>
     axios.head(requestUrl, {
+      httpsAgent: subscriptionAgent,
       headers,
       timeout,
       proxy: requestProxy,
@@ -846,6 +864,7 @@ export async function getProfileImportInfo(
   if (!metadataHeaders.some((name) => responseHeaders[name])) {
     try {
       const fallback = await axios.get(requestUrl, {
+        httpsAgent: subscriptionAgent,
         headers,
         timeout,
         proxy: responseProxy,
