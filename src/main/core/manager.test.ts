@@ -500,6 +500,38 @@ describe('core startup readiness', () => {
     expect(coreProcs[0].stdout.listenerCount('data')).toBe(1)
   })
 
+  it.each(['cancelled', 'failed'])(
+    'waits for a %s startup to exit before spawning a replacement',
+    async (outcome) => {
+      const { startCore, restartCore, stopCore } = await import('./manager')
+      const starting = startCore()
+      await vi.waitFor(() => expect(coreProcs).toHaveLength(1))
+      const previous = coreProcs[0]
+      previous.kill = () => {
+        previous.killed = true
+        return true
+      }
+      if (outcome === 'failed') {
+        h.waitForCoreReady.mockRejectedValueOnce(new Error('api unreachable'))
+        emitApiReady(previous)
+        await expect(starting).rejects.toThrow('api unreachable')
+      }
+      const restarting = restartCore()
+      if (outcome === 'cancelled') {
+        await expect(starting).rejects.toThrow('cancelled by a stop request')
+      }
+      await settleMicrotasks()
+      expect(previous.killed).toBe(true)
+      expect(coreProcs).toHaveLength(1)
+
+      previous.exitCode = 0
+      await vi.waitFor(() => expect(coreProcs).toHaveLength(2))
+      emitApiReady(coreProcs[1])
+      await restarting
+      await stopCore()
+    }
+  )
+
   it('settles startup cleanly when stopCore cancels it before provider readiness', async () => {
     const { startCore, stopCore } = await import('./manager')
     const ready = startCore()

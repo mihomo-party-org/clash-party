@@ -50,10 +50,16 @@ describe('cleanupWindowsNamedPipes', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    const exited = new Set<number>()
+    killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (exited.has(pid)) throw Object.assign(new Error(), { code: 'ESRCH' })
+      if (signal === 'SIGTERM') exited.add(pid)
+      return true
+    })
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     killSpy.mockRestore()
   })
 
@@ -62,6 +68,21 @@ describe('cleanupWindowsNamedPipes', () => {
       .filter(([, signal]) => signal === 'SIGTERM')
       .map(([pid]) => pid as number)
   }
+
+  it('blocks startup if a signalled bundled core never exits', async () => {
+    vi.useFakeTimers()
+    mockExecFile({
+      Id: 1004,
+      Path: 'C:\\Program Files\\Clash Party\\resources\\sidecar\\mihomo-smart.exe'
+    })
+    killSpy.mockImplementation(() => true)
+    const cleanup = expect(cleanupWindowsNamedPipes()).rejects.toThrow(
+      'still running after termination: 1004'
+    )
+    await vi.advanceTimersByTimeAsync(3000)
+    await cleanup
+    expect(terminatedPids()).toEqual([1004])
+  })
 
   it('only terminates bundled core executables', async () => {
     mockExecFile([
