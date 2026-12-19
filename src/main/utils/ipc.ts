@@ -81,7 +81,10 @@ import {
   requestTunPermissions,
   checkHighPrivilegeCore,
   showTunPermissionDialog,
-  showErrorDialog
+  showErrorDialog,
+  getTunElevationStatus,
+  uninstallTunService,
+  submitSudoPassword
 } from '../core/manager'
 import { triggerSysProxy } from '../sys/sysproxy'
 import { checkUpdate, downloadAndInstallUpdate } from '../resolve/autoUpdater'
@@ -378,6 +381,8 @@ const asyncHandlers: Record<string, AsyncFn> = {
   checkHighPrivilegeCore,
   showTunPermissionDialog,
   showErrorDialog,
+  getTunElevationStatus,
+  uninstallTunService,
   openUWPTool,
   setupFirewall,
   copyEnv,
@@ -447,6 +452,7 @@ const asyncHandlers: Record<string, AsyncFn> = {
 
 const syncHandlers: Record<string, SyncFn> = {
   resetAppConfig,
+  submitSudoPassword,
   getFilePath,
   openFile,
   getInterfaces,

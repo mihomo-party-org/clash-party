@@ -4,6 +4,8 @@ import { execFile } from 'child_process'
 import { isAbsolute, join, relative, resolve } from 'path'
 import { promisify } from 'util'
 import { randomBytes } from 'crypto'
+import { Agent, globalAgent } from 'https'
+import { createSecureContext } from 'tls'
 import { tmpdir } from 'os'
 import { app } from 'electron'
 import i18next from 'i18next'
@@ -28,11 +30,27 @@ import { createLogger } from '../utils/logger'
 import { atomicWriteFile } from '../utils/safeFile'
 import { isHttpUrl } from '../utils/url'
 import { isLocalProfile, type LocalSubscriptionOptions } from '../../shared/local-config'
+import { findProfileSource } from '../../shared/profile-source'
+import { normalizeLocalProviderOptions } from '../local/providers'
 import { getAppConfig } from './app'
 import { getControledMihomoConfig } from './controledMihomo'
 import { getPluginItem, pluginSchedule } from './plugin'
 import { runtimeConfigWriteQueue } from './runtimeConfigQueue'
 
+// Electron's Node TLS stack supports the hybrid group but may not advertise it by
+// default. Keep the existing groups for servers that only support classic ECDHE.
+function createSubscriptionAgent(): Agent | undefined {
+  const ecdhCurve = 'X25519MLKEM768:X25519:P-256:P-384'
+  try {
+    // Agent defers group validation until connect. Probe once, not on request failure.
+    createSecureContext({ ecdhCurve })
+  } catch {
+    return undefined
+  }
+  return new Agent({ ...globalAgent.options, ecdhCurve })
+}
+
+const subscriptionAgent = createSubscriptionAgent()
 const profileLogger = createLogger('Profile')
 const execFilePromise = promisify(execFile)
 
@@ -249,10 +267,16 @@ export async function addProfileItem(
     sourceProfile && previous && existsSync(profilePath(previous.id))
       ? await getProfileStr(previous.id)
       : undefined
-  const newItem = await createProfile({
-    ...item,
-    nodeSource: previous?.nodeSource
-  })
+  let providerOptions = sourceOptions?.providerOptions
+  if (item.type === 'remote' && !item.substore && !providerOptions && previous?.nodeSource) {
+    const { getLocalConfig } = await import('../local/service')
+    const draft = await getLocalConfig(previous.nodeSource.localProfileId)
+    providerOptions = findProfileSource(draft, previous)?.providerOptions
+  }
+  const newItem = await createProfile(
+    { ...item, nodeSource: previous?.nodeSource },
+    providerOptions
+  )
   let shouldChangeCurrent = false
   let newProfileIsCurrentAfterUpdate = false
   await updateProfileConfig((config) => {
@@ -416,6 +440,7 @@ interface FetchOptions {
   userAgent: string
   ageSecretKey?: string
   authToken?: string
+  requestHeaders?: Record<string, string[]>
   timeout: number
   substore: boolean
   maxAliasCount?: number
@@ -508,7 +533,8 @@ async function fetchAndValidateSubscription(options: FetchOptions): Promise<Fetc
   const redactedUrl = redactSubscriptionUrl(url)
   const fetchMode = substore ? 'substore' : useProxy ? 'proxy' : 'direct'
 
-  const headers: Record<string, string> = {
+  const headers: Record<string, string | string[]> = {
+    ...options.requestHeaders,
     'User-Agent': userAgent,
     'Accept-Encoding': 'identity'
   }
@@ -536,6 +562,7 @@ async function fetchAndValidateSubscription(options: FetchOptions): Promise<Fetc
   let res: AxiosResponse<string>
   try {
     res = await axios.get<string>(requestUrl, {
+      httpsAgent: subscriptionAgent,
       headers,
       responseType: 'text',
       timeout,
@@ -599,7 +626,10 @@ async function fetchAndValidateSubscription(options: FetchOptions): Promise<Fetc
   return { data, headers: responseHeaders }
 }
 
-export async function createProfile(item: Partial<IProfileItem>): Promise<IProfileItem> {
+export async function createProfile(
+  item: Partial<IProfileItem>,
+  providerOptions?: LocalSubscriptionOptions['providerOptions']
+): Promise<IProfileItem> {
   const id = item.id || new Date().getTime().toString(16)
   const newItem: IProfileItem = {
     id,
@@ -655,7 +685,12 @@ export async function createProfile(item: Partial<IProfileItem>): Promise<IProfi
         ? newItem.updateTimeout * 1000
         : subscriptionTimeout
 
+    const requestHeaders =
+      !newItem.substore && providerOptions
+        ? normalizeLocalProviderOptions(providerOptions).header
+        : undefined
     const baseOptions: Omit<FetchOptions, 'useProxy' | 'timeout'> = {
+      requestHeaders: requestHeaders as FetchOptions['requestHeaders'],
       url: profileUrl,
       mixedPort,
       userAgent: item.userAgent || userAgent || `mihomo.party/v${app.getVersion()} (clash.meta)`,
@@ -783,6 +818,7 @@ export async function getProfileImportInfo(
       : subscriptionTimeout
   const request = (requestProxy: typeof proxy) =>
     axios.head(requestUrl, {
+      httpsAgent: subscriptionAgent,
       headers,
       timeout,
       proxy: requestProxy,
@@ -828,6 +864,7 @@ export async function getProfileImportInfo(
   if (!metadataHeaders.some((name) => responseHeaders[name])) {
     try {
       const fallback = await axios.get(requestUrl, {
+        httpsAgent: subscriptionAgent,
         headers,
         timeout,
         proxy: responseProxy,

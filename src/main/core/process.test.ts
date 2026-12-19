@@ -10,7 +10,8 @@ vi.mock('child_process', () => ({
 }))
 
 vi.mock('../utils/dirs', () => ({
-  mihomoCoreDir: () => 'C:\\Program Files\\Clash Party\\resources\\sidecar'
+  mihomoCoreDir: () => 'C:\\Program Files\\Clash Party\\resources\\sidecar',
+  specificCoreDir: () => 'C:\\Users\\Alice\\AppData\\Roaming\\mihomo-party\\cores'
 }))
 
 vi.mock('../utils/logger', () => ({

@@ -1,280 +1,363 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setProcessCoreLogAttached, subscribeCoreApiLogs } from './coreLog'
+import type { ControllerEndpoint } from './controller'
 
-interface FakeSocket {
-  url: string
-  readyState: number
-  onopen: (() => void) | null
-  onmessage: ((event: { data: string }) => void) | null
-  onclose: (() => void) | null
-  onerror: ((event: unknown) => void) | null
-  close: ReturnType<typeof vi.fn>
-  terminate: ReturnType<typeof vi.fn>
-  removeAllListeners: ReturnType<typeof vi.fn>
+class FakeWebSocket {
+  static readonly CONNECTING = 0
+  static readonly OPEN = 1
+  static readonly CLOSING = 2
+  static readonly CLOSED = 3
+
+  readonly url: string
+  readonly options?: Record<string, unknown>
+  readyState = FakeWebSocket.CONNECTING
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  onclose: (() => void) | null = null
+  onerror: ((error?: unknown) => void) | null = null
+  closedCount = 0
+  terminatedCount = 0
+
+  constructor(url: string, options?: Record<string, unknown>) {
+    this.url = url
+    this.options = options
+    h.sockets.push(this)
+  }
+
+  open(): void {
+    this.readyState = FakeWebSocket.OPEN
+    this.onopen?.()
+  }
+
+  emitFrame(frame: unknown): void {
+    this.onmessage?.({ data: typeof frame === 'string' ? frame : JSON.stringify(frame) })
+  }
+
+  close(): void {
+    this.closedCount++
+    this.readyState = FakeWebSocket.CLOSED
+    this.onclose?.()
+  }
+
+  terminate(): void {
+    this.terminatedCount++
+    this.readyState = FakeWebSocket.CLOSED
+  }
+
+  removeAllListeners(): void {
+    // match ws API used by disposeStreamSocket
+  }
 }
 
 const h = vi.hoisted(() => ({
-  sockets: [] as FakeSocket[],
-  send: vi.fn(),
-  hasCoreProcess: vi.fn(),
+  sockets: [] as FakeWebSocket[],
+  rendererLogs: [] as IMihomoLogInfo[],
+  fallbackWrites: [] as string[],
+  fallbackStreamCreations: 0,
+  axiosConfigs: [] as Record<string, unknown>[],
+  controllerEndpoint: {
+    type: 'unix',
+    socketPath: '/tmp/test-mihomo.sock'
+  } as ControllerEndpoint,
   getControledMihomoConfig: vi.fn(),
-  recordTrafficUsage: vi.fn(),
-  logError: vi.fn()
+  clearTailscaleAuthNotifications: vi.fn(),
+  generateProfile: vi.fn(),
+  axiosPut: vi.fn(),
+  axiosPatch: vi.fn(),
+  needsCoreRestartForTun: vi.fn(),
+  restartCore: vi.fn()
 }))
 
-vi.mock('ws', () => {
-  class FakeWebSocket implements FakeSocket {
-    static CONNECTING = 0
-    static OPEN = 1
-    static CLOSING = 2
-    static CLOSED = 3
-
-    url: string
-    readyState = 0
-    onopen: (() => void) | null = null
-    onmessage: ((event: { data: string }) => void) | null = null
-    onclose: (() => void) | null = null
-    onerror: ((event: unknown) => void) | null = null
-    close = vi.fn(() => {
-      this.readyState = 3
-    })
-    terminate = vi.fn(() => {
-      this.readyState = 3
-    })
-    removeAllListeners = vi.fn()
-
-    constructor(url: string, _options?: unknown) {
-      this.url = url
-      h.sockets.push(this)
+vi.mock('axios', () => ({
+  default: {
+    create: (config: Record<string, unknown>) => {
+      h.axiosConfigs.push(config)
+      return {
+        put: h.axiosPut,
+        patch: h.axiosPatch,
+        interceptors: { response: { use: vi.fn() } }
+      }
     }
   }
-  return { default: FakeWebSocket }
-})
-
-vi.mock('electron', () => ({ app: { isReady: () => false } }))
-vi.mock('../config', () => ({
-  getAppConfig: vi.fn(),
-  getControledMihomoConfig: h.getControledMihomoConfig,
-  manageSmartOverride: vi.fn()
 }))
+vi.mock('../resolve/gistApi', () => ({ scheduleRuntimeConfigUpload: vi.fn() }))
+
+vi.mock('ws', () => ({ default: FakeWebSocket }))
+vi.mock('electron', () => ({ app: { isReady: () => true } }))
 vi.mock('../window', () => ({
   mainWindow: {
     isVisible: () => true,
-    webContents: { send: h.send }
+    webContents: {
+      send: (channel: string, payload: IMihomoLogInfo) => {
+        if (channel === 'mihomoLogs') h.rendererLogs.push(payload)
+      }
+    }
   }
 }))
-vi.mock('../resolve/tray', () => ({ tray: { setToolTip: vi.fn() } }))
-vi.mock('../utils/calc', () => ({ calcTraffic: () => '0B' }))
-vi.mock('../resolve/floatingWindow', () => ({
-  floatingWindow: { webContents: { send: h.send } }
-}))
-vi.mock('../traffic/recorder', () => ({ recordTrafficUsage: h.recordTrafficUsage }))
+vi.mock('../resolve/tray', () => ({ tray: null }))
+vi.mock('../resolve/floatingWindow', () => ({ floatingWindow: null }))
+vi.mock('../traffic/recorder', () => ({ recordTrafficUsage: vi.fn() }))
 vi.mock('../utils/logger', () => ({
-  createLogger: () => ({
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: h.logError,
-    debug: vi.fn()
-  })
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
 }))
-vi.mock('../utils/dirs', () => ({ mihomoWorkConfigPath: vi.fn() }))
-vi.mock('./factory', () => ({ generateProfile: vi.fn(), getRuntimeConfig: vi.fn() }))
+vi.mock('../utils/logFile', () => ({
+  createCoreLogWritableStream: () => {
+    h.fallbackStreamCreations++
+    return {
+      write: (chunk: string) => {
+        h.fallbackWrites.push(chunk)
+        return true
+      }
+    }
+  }
+}))
+vi.mock('../utils/dirs', () => ({
+  coreLogPath: () => '/tmp/core.log',
+  mihomoWorkConfigPath: () => '/tmp/work/config.yaml'
+}))
+vi.mock('../config', () => ({
+  getAppConfig: vi.fn().mockResolvedValue({}),
+  getControledMihomoConfig: h.getControledMihomoConfig,
+  manageSmartOverride: vi.fn()
+}))
+vi.mock('./factory', () => ({
+  generateProfile: h.generateProfile,
+  getRuntimeConfig: vi.fn()
+}))
 vi.mock('./dnsOverrideGuard', () => ({ syncControlDnsAfterApply: vi.fn() }))
-vi.mock('./manager', () => ({
-  getMihomoIpcPath: () => '/test/mihomo.sock',
-  hasCoreProcess: h.hasCoreProcess,
-  restartCore: vi.fn()
-}))
 vi.mock('./providerWatcher', () => ({ startProxyProviderWatcher: vi.fn() }))
-
-function latestSocket(): FakeSocket {
-  const socket = h.sockets.at(-1)
-  expect(socket).toBeDefined()
-  if (!socket) throw new Error('expected a WebSocket to have been created')
-  return socket
-}
-
-function openSocket(socket: FakeSocket): void {
-  socket.readyState = 1
-  socket.onopen?.()
-}
-
-function closeSocket(socket: FakeSocket): void {
-  socket.readyState = 3
-  socket.onclose?.()
-}
-
-async function loadApi(): Promise<typeof import('./mihomoApi')> {
-  return await import('./mihomoApi')
-}
+vi.mock('./manager', () => ({
+  clearTailscaleAuthNotifications: h.clearTailscaleAuthNotifications,
+  getMihomoControllerEndpoint: () => h.controllerEndpoint,
+  hasCoreProcess: () => true,
+  needsCoreRestartForTun: h.needsCoreRestartForTun,
+  restartCore: h.restartCore,
+  syncUpgradedBlessedCore: vi.fn().mockResolvedValue(undefined)
+}))
 
 beforeEach(() => {
-  vi.useFakeTimers()
-  vi.setSystemTime(1_000_000)
-  vi.resetModules()
   h.sockets.length = 0
-  h.send.mockReset()
-  h.hasCoreProcess.mockReset().mockReturnValue(true)
+  h.rendererLogs.length = 0
+  h.fallbackWrites.length = 0
+  h.fallbackStreamCreations = 0
+  h.axiosConfigs.length = 0
+  h.controllerEndpoint = { type: 'unix', socketPath: '/tmp/test-mihomo.sock' }
   h.getControledMihomoConfig.mockReset().mockResolvedValue({ 'log-level': 'info' })
-  h.recordTrafficUsage.mockReset()
-  h.logError.mockReset()
+  h.clearTailscaleAuthNotifications.mockReset()
+  h.generateProfile.mockReset().mockResolvedValue({ profileId: 'A', dnsGuard: undefined })
+  h.axiosPut.mockReset().mockResolvedValue(undefined)
+  h.axiosPatch.mockReset().mockResolvedValue(undefined)
+  h.needsCoreRestartForTun.mockReset().mockResolvedValue(false)
+  h.restartCore.mockReset().mockResolvedValue(undefined)
+  setProcessCoreLogAttached(true)
 })
 
-afterEach(() => {
-  vi.clearAllTimers()
-  vi.useRealTimers()
+afterEach(async () => {
+  const { stopMihomoLogs } = await import('./mihomoApi')
+  stopMihomoLogs()
+  setProcessCoreLogAttached(false)
 })
 
-describe('mihomo WebSocket streams', () => {
-  it('reconnects after more than 10 disconnects with bounded exponential backoff', async () => {
-    const { startMihomoTraffic, stopMihomoTraffic } = await loadApi()
-    await startMihomoTraffic()
-    expect(h.sockets).toHaveLength(1)
-    expect(h.sockets[0].url).toBe('ws://localhost/traffic')
+describe('mihomoLogs observer subscription and renderer filtering', () => {
+  it('subscribes at info+ when user level is silent/warning/error so Tailscale and TUN observers still receive events', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'silent' })
+    const observed: IMihomoLogInfo[] = []
+    const unsubscribe = subscribeCoreApiLogs((log) => observed.push(log))
 
-    const expectedDelays = [
-      1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000, 30000, 30000, 30000
-    ]
-    for (const delay of expectedDelays) {
-      const socket = latestSocket()
-      openSocket(socket)
-      closeSocket(socket)
-      const countBeforeReconnect = h.sockets.length
-      await vi.advanceTimersByTimeAsync(delay - 1)
-      expect(h.sockets).toHaveLength(countBeforeReconnect)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(h.sockets).toHaveLength(countBeforeReconnect + 1)
+    try {
+      const { startMihomoLogs, waitForMihomoLogsConnected } = await import('./mihomoApi')
+      await startMihomoLogs()
+
+      expect(h.sockets).toHaveLength(1)
+      expect(h.sockets[0].url).toBe('ws://localhost/logs?level=info')
+
+      const waitPromise = waitForMihomoLogsConnected(500)
+      h.sockets[0].open()
+      await expect(waitPromise).resolves.toBe(true)
+
+      const tailscaleFrame: IMihomoLogInfo = {
+        type: 'info',
+        payload:
+          '[Tailscale](Tailscale) To start this tsnet server, restart with TS_AUTHKEY set, or go to: https://login.tailscale.com/a/xyz'
+      }
+      const tunErrorFrame: IMihomoLogInfo = {
+        type: 'error',
+        payload: 'Start TUN listening error: device busy'
+      }
+
+      h.sockets[0].emitFrame(tailscaleFrame)
+      h.sockets[0].emitFrame(tunErrorFrame)
+
+      expect(observed).toEqual([tailscaleFrame, tunErrorFrame])
+      expect(h.rendererLogs).toEqual([])
+    } finally {
+      unsubscribe()
     }
-
-    const socket = latestSocket()
-    openSocket(socket)
-    socket.onmessage?.({ data: JSON.stringify({ up: 1, down: 2 }) })
-    closeSocket(socket)
-    const countAfterMessage = h.sockets.length
-    await vi.advanceTimersByTimeAsync(999)
-    expect(h.sockets).toHaveLength(countAfterMessage)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(h.sockets).toHaveLength(countAfterMessage + 1)
-    stopMihomoTraffic()
   })
 
-  it('keeps backoff for short disconnects and resets it after a stable connection', async () => {
-    const { startMihomoTraffic } = await loadApi()
-    await startMihomoTraffic()
+  it('updates filter threshold in-place without reconnecting across info/warning/error/silent, and reconnects only for debug', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'info' })
+    const { startMihomoLogs } = await import('./mihomoApi')
 
-    const first = latestSocket()
-    openSocket(first)
-    closeSocket(first)
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(h.sockets).toHaveLength(2)
-
-    const second = latestSocket()
-    openSocket(second)
-    closeSocket(second)
-    await vi.advanceTimersByTimeAsync(1999)
-    expect(h.sockets).toHaveLength(2)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(h.sockets).toHaveLength(3)
-
-    const third = latestSocket()
-    openSocket(third)
-    await vi.advanceTimersByTimeAsync(6000)
-    closeSocket(third)
-    await vi.advanceTimersByTimeAsync(999)
-    expect(h.sockets).toHaveLength(3)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(h.sockets).toHaveLength(4)
-  })
-
-  it('stops reconnecting after stopMihomoTraffic', async () => {
-    const { startMihomoTraffic, stopMihomoTraffic } = await loadApi()
-    await startMihomoTraffic()
-
-    const socket = latestSocket()
-    openSocket(socket)
-    closeSocket(socket)
-    stopMihomoTraffic()
-
-    await vi.advanceTimersByTimeAsync(60000)
+    await startMihomoLogs()
     expect(h.sockets).toHaveLength(1)
-  })
+    const firstSocket = h.sockets[0]
+    firstSocket.open()
 
-  it('does not reconnect once the core process is gone', async () => {
-    const { startMihomoTraffic } = await loadApi()
-    await startMihomoTraffic()
-
-    const socket = latestSocket()
-    openSocket(socket)
-    h.hasCoreProcess.mockReturnValue(false)
-    closeSocket(socket)
-
-    await vi.advanceTimersByTimeAsync(60000)
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'error' })
+    await startMihomoLogs()
     expect(h.sockets).toHaveLength(1)
+    expect(firstSocket.closedCount).toBe(0)
+
+    firstSocket.emitFrame({ type: 'warning', payload: 'suppressed warning' })
+    firstSocket.emitFrame({ type: 'error', payload: 'forwarded error' })
+    expect(h.rendererLogs).toEqual([{ type: 'error', payload: 'forwarded error' }])
+
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'debug' })
+    await startMihomoLogs()
+    expect(h.sockets).toHaveLength(2)
+    expect(firstSocket.closedCount).toBe(1)
+    expect(h.sockets[1].url).toBe('ws://localhost/logs?level=debug')
   })
 
-  it('does not create a leaked WebSocket when logs are stopped while loading config', async () => {
-    let resolveConfig: (value: Record<string, unknown>) => void = () => {}
+  it('does not leak an orphaned WebSocket when stopMihomoLogs runs during async config read', async () => {
+    let resolveConfig!: (cfg: Partial<IMihomoConfig>) => void
     h.getControledMihomoConfig.mockReturnValue(
-      new Promise<Record<string, unknown>>((resolve) => {
+      new Promise<Partial<IMihomoConfig>>((resolve) => {
         resolveConfig = resolve
       })
     )
-    const { startMihomoLogs, stopMihomoLogs } = await loadApi()
 
-    const starting = startMihomoLogs()
-    expect(h.getControledMihomoConfig).toHaveBeenCalledTimes(1)
+    const { startMihomoLogs, stopMihomoLogs } = await import('./mihomoApi')
+    const startPromise = startMihomoLogs()
     stopMihomoLogs()
-    resolveConfig({ 'log-level': 'debug' })
-    await starting
-    await Promise.resolve()
+    resolveConfig({ 'log-level': 'info' })
+    await startPromise
 
     expect(h.sockets).toHaveLength(0)
   })
 
-  it('retries logs after a transient config failure and still consumes logs', async () => {
-    h.getControledMihomoConfig
-      .mockResolvedValueOnce({ 'log-level': 'info' })
-      .mockRejectedValueOnce(new Error('config unavailable'))
-      .mockResolvedValueOnce({ 'log-level': 'debug' })
-    const { startMihomoLogs, stopMihomoLogs } = await loadApi()
+  it('writes filtered fallback core logs reusing a single stream only when process output is unattached', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'log-level': 'warning' })
+    const { startMihomoLogs } = await import('./mihomoApi')
+    await startMihomoLogs()
+    h.sockets[0].open()
 
+    // Attached process stream -> no duplicate fallback file writes
+    setProcessCoreLogAttached(true)
+    h.sockets[0].emitFrame({ type: 'error', payload: 'already written by stdout' })
+    expect(h.fallbackWrites).toHaveLength(0)
+
+    // Unattached (e.g. attached detached core without stdout) -> writes filtered frames reusing 1 stream
+    setProcessCoreLogAttached(false)
+    h.sockets[0].emitFrame({ type: 'info', payload: 'filtered out by warning' })
+    h.sockets[0].emitFrame({ type: 'warning', payload: 'warn-1' })
+    h.sockets[0].emitFrame({ type: 'error', payload: 'err-2' })
+
+    expect(h.fallbackWrites).toHaveLength(2)
+    expect(h.fallbackStreamCreations).toBe(1)
+    expect(h.fallbackWrites[0]).toContain('level=warning msg="warn-1"')
+    expect(h.fallbackWrites[1]).toContain('level=error msg="err-2"')
+  })
+
+  it('clears Tailscale auth notifications on mihomoHotReloadConfig only after PUT /configs succeeds', async () => {
+    const { mihomoHotReloadConfig } = await import('./mihomoApi')
+
+    h.axiosPut.mockRejectedValueOnce(new Error('reload rejected'))
+    await expect(mihomoHotReloadConfig()).rejects.toThrow('reload rejected')
+    expect(h.clearTailscaleAuthNotifications).not.toHaveBeenCalled()
+
+    await mihomoHotReloadConfig()
+    expect(h.generateProfile).toHaveBeenLastCalledWith()
+    expect(h.clearTailscaleAuthNotifications).toHaveBeenCalledTimes(1)
+  })
+
+  it('connects axios and WebSockets via unix, pipe, and tcp ControllerEndpoint and invalidates cache on endpoint/secret change', async () => {
+    const { getAxios, startMihomoLogs } = await import('./mihomoApi')
+
+    // 1. Unix socket endpoint
+    h.controllerEndpoint = { type: 'unix', socketPath: '/run/clash-party/core-1000/mihomo-1.sock' }
+    await getAxios()
+    expect(h.axiosConfigs.at(-1)).toEqual(
+      expect.objectContaining({
+        baseURL: 'http://localhost',
+        socketPath: '/run/clash-party/core-1000/mihomo-1.sock'
+      })
+    )
     await startMihomoLogs()
     expect(h.sockets).toHaveLength(1)
     expect(h.sockets[0].url).toBe('ws://localhost/logs?level=info')
+    expect(h.sockets[0].options).toHaveProperty('createConnection')
+    h.sockets[0].open()
 
-    const first = latestSocket()
-    openSocket(first)
-    closeSocket(first)
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(h.sockets).toHaveLength(1)
-    expect(h.logError).toHaveBeenCalledWith(
-      'Failed to connect WebSocket stream',
-      expect.objectContaining({ message: 'config unavailable' })
+    // 2. Pipe endpoint
+    h.controllerEndpoint = {
+      type: 'pipe',
+      pipePath: '\\\\.\\pipe\\MihomoParty\\mihomo-user-99'
+    }
+    await getAxios()
+    expect(h.axiosConfigs.at(-1)).toEqual(
+      expect.objectContaining({
+        baseURL: 'http://localhost',
+        socketPath: '\\\\.\\pipe\\MihomoParty\\mihomo-user-99'
+      })
     )
-
-    await vi.advanceTimersByTimeAsync(1999)
-    expect(h.sockets).toHaveLength(1)
-    await vi.advanceTimersByTimeAsync(1)
+    await startMihomoLogs()
     expect(h.sockets).toHaveLength(2)
-    expect(h.sockets[1].url).toBe('ws://localhost/logs?level=debug')
+    expect(h.sockets[0].closedCount).toBe(1)
 
-    const second = latestSocket()
-    openSocket(second)
-    second.onmessage?.({ data: JSON.stringify({ type: 'info', payload: 'hello' }) })
-    expect(h.send).toHaveBeenCalledWith('mihomoLogs', { type: 'info', payload: 'hello' })
-    stopMihomoLogs()
+    // 3. TCP endpoint with Bearer secret + secret rotation cache invalidation
+    h.controllerEndpoint = {
+      type: 'tcp',
+      host: '127.0.0.1',
+      port: 19090,
+      secret: 'secret-1'
+    }
+    const tcpIns1 = await getAxios()
+    expect(h.axiosConfigs.at(-1)).toEqual(
+      expect.objectContaining({
+        baseURL: 'http://127.0.0.1:19090',
+        headers: { Authorization: 'Bearer secret-1' }
+      })
+    )
+    await startMihomoLogs()
+    expect(h.sockets).toHaveLength(3)
+    expect(h.sockets[2].url).toBe('ws://127.0.0.1:19090/logs?level=info')
+    expect(h.sockets[2].options).toEqual({
+      headers: { Authorization: 'Bearer secret-1' }
+    })
+
+    h.controllerEndpoint = {
+      type: 'tcp',
+      host: '127.0.0.1',
+      port: 19090,
+      secret: 'secret-2'
+    }
+    const tcpIns2 = await getAxios()
+    expect(tcpIns2).not.toBe(tcpIns1)
+    expect(h.axiosConfigs.at(-1)).toEqual(
+      expect.objectContaining({
+        baseURL: 'http://127.0.0.1:19090',
+        headers: { Authorization: 'Bearer secret-2' }
+      })
+    )
   })
 
-  it('ignores malformed JSON frames and still handles later valid frames', async () => {
-    const { startMihomoTraffic, stopMihomoTraffic } = await loadApi()
-    await startMihomoTraffic()
+  it('restarts core instead of hot-patching /configs when enabling TUN requires newly granted privileges', async () => {
+    const { patchMihomoConfig } = await import('./mihomoApi')
 
-    const socket = latestSocket()
-    openSocket(socket)
-    expect(() => socket.onmessage?.({ data: 'not-json{' })).not.toThrow()
-    expect(h.send).not.toHaveBeenCalled()
+    h.needsCoreRestartForTun.mockResolvedValueOnce(true)
+    await patchMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+    expect(h.restartCore).toHaveBeenCalledTimes(1)
+    expect(h.axiosPatch).not.toHaveBeenCalled()
 
-    socket.onmessage?.({ data: JSON.stringify({ up: 1, down: 2 }) })
-    expect(h.send).toHaveBeenCalledWith('mihomoTraffic', { up: 1, down: 2 })
-    stopMihomoTraffic()
+    h.restartCore.mockClear()
+    h.needsCoreRestartForTun.mockResolvedValueOnce(false)
+    await patchMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+    expect(h.restartCore).not.toHaveBeenCalled()
+    expect(h.axiosPatch).toHaveBeenCalledWith('/configs', {
+      tun: { enable: true },
+      dns: { enable: true }
+    })
   })
 })

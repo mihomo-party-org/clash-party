@@ -66,3 +66,15 @@ jobs:
         run: pnpm install --ignore-scripts
       - name: Test
         run: pnpm test
+      - name: Setup Rust (Linux Helper)
+        if: runner.os == 'Linux'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check and Test Linux Helper
+        if: runner.os == 'Linux'
+        working-directory: services/helper
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked

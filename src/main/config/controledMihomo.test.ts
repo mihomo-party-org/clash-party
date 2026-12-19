@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({
   appConfig: {} as Record<string, unknown>,
   setPublicDNS: vi.fn(),
   recoverDNS: vi.fn(),
-  patchMihomoConfig: vi.fn()
+  patchMihomoConfig: vi.fn(),
+  scheduleProfileRegeneration: vi.fn()
 }))
 
 vi.mock('../utils/dirs', () => ({
@@ -18,7 +19,9 @@ vi.mock('../utils/dirs', () => ({
 vi.mock('../utils/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() })
 }))
-vi.mock('../core/factory', () => ({ generateProfile: vi.fn() }))
+vi.mock('../core/factory', () => ({
+  scheduleProfileRegeneration: mocks.scheduleProfileRegeneration
+}))
 vi.mock('../core/mihomoApi', () => ({
   patchMihomoConfig: mocks.patchMihomoConfig,
   startMihomoLogs: vi.fn()
@@ -105,5 +108,24 @@ describe('system DNS follows the TUN switch (#2249)', () => {
     await expect(patchControledMihomoConfig({ tun: { enable: true } })).resolves.toBeUndefined()
     await patchControledMihomoConfig({ tun: { enable: false } })
     await vi.waitFor(() => expect(order).toEqual(['set', 'recover']))
+  })
+
+  it('hot-patches core before scheduling background profile regeneration, and skips redundant regeneration when core restarted', async () => {
+    const { getControledMihomoConfig, patchControledMihomoConfig } = await loadConfig(false)
+
+    mocks.patchMihomoConfig.mockImplementationOnce(async () => {
+      // In-memory controlled config is already updated when patchMihomoConfig runs (so restartCore sees latest TUN state)
+      expect((await getControledMihomoConfig()).tun?.enable).toBe(true)
+      expect(mocks.scheduleProfileRegeneration).not.toHaveBeenCalled()
+      return false
+    })
+    await patchControledMihomoConfig({ tun: { enable: true } })
+    expect(mocks.patchMihomoConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.scheduleProfileRegeneration).toHaveBeenCalledTimes(1)
+
+    mocks.scheduleProfileRegeneration.mockClear()
+    mocks.patchMihomoConfig.mockResolvedValueOnce(true)
+    await patchControledMihomoConfig({ tun: { enable: false } })
+    expect(mocks.scheduleProfileRegeneration).not.toHaveBeenCalled()
   })
 })

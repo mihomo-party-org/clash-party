@@ -8,16 +8,31 @@ export type TailscaleLogEvent =
 
 const logPrefix = '[Tailscale]('
 const authMarker = ') To start this tsnet server, restart with TS_AUTHKEY set, or go to: '
-const authDoneMarker = ') AuthLoop: state is Starting; done'
+const authDonePrefix = ') AuthLoop: state is '
+const authDoneSuffix = '; done'
+const validAuthDoneStatePattern = /^[A-Za-z][A-Za-z0-9()_-]*$/
+const nonCompletedStates = new Set(['NeedsLogin', 'NoState'])
 
 export function parseTailscaleLog(line: string): TailscaleLogEvent | undefined {
   const prefixIndex = line.indexOf(logPrefix)
   if (prefixIndex < 0) return undefined
 
   const rest = line.slice(prefixIndex + logPrefix.length)
-  const doneMarkerIndex = rest.indexOf(authDoneMarker)
-  if (doneMarkerIndex > 0) {
-    return { type: 'done', name: rest.slice(0, doneMarkerIndex) }
+  const donePrefixIndex = rest.indexOf(authDonePrefix)
+  if (donePrefixIndex > 0) {
+    const afterPrefix = rest.slice(donePrefixIndex + authDonePrefix.length)
+    const doneSuffixIndex = afterPrefix.indexOf(authDoneSuffix)
+    if (doneSuffixIndex > 0) {
+      const state = afterPrefix.slice(0, doneSuffixIndex)
+      const tail = afterPrefix.slice(doneSuffixIndex + authDoneSuffix.length)
+      if (
+        validAuthDoneStatePattern.test(state) &&
+        !nonCompletedStates.has(state) &&
+        (tail === '' || /^["'\s]/.test(tail))
+      ) {
+        return { type: 'done', name: rest.slice(0, donePrefixIndex) }
+      }
+    }
   }
 
   const authMarkerIndex = rest.indexOf(authMarker)
