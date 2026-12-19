@@ -13,6 +13,7 @@ import {
   writeLocalNodeValue
 } from '../../shared/local-node'
 import { parse, stringify } from '../utils/yaml'
+import { cloneLocal } from './clone'
 import { isObject } from './compiler'
 import { renameReferences } from './rename'
 
@@ -34,7 +35,7 @@ function normalizeLocalNode(value: LocalObject): LocalObject {
   if (typeof type !== 'string' || !type.trim()) throw new Error('节点类型不能为空')
   const definition = getLocalNodeType(type)
   if (!definition) throw new Error(`未知节点类型：${type}`)
-  let node = pruneLocalNode(structuredClone(value), type)
+  let node = pruneLocalNode(cloneLocal(value), type)
   const name = typeof node.name === 'string' ? node.name.trim() : ''
   if (!name) throw new Error('节点名称不能为空')
   if (LOCAL_BUILTIN_OUTBOUNDS.includes(name) || name === 'GLOBAL') {

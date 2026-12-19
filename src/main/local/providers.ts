@@ -1,10 +1,11 @@
 import type { LocalObject } from '../../shared/local-config'
+import { cloneLocal } from './clone'
 import { isObject } from './compiler'
 
 // Subscription metadata owns the URL, schedule, credentials and node prefix.
 export function normalizeLocalProviderOptions(value: LocalObject): LocalObject {
   if (!isObject(value)) throw new Error('代理集合高级参数必须是对象')
-  const next = structuredClone(value)
+  const next = cloneLocal(value)
   for (const key of ['type', 'url', 'interval', 'payload', 'age-secret-key']) delete next[key]
   const number = (object: LocalObject, key: string, label: string): void => {
     if (object[key] === undefined) return

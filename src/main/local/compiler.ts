@@ -8,6 +8,7 @@ import {
   type LocalObject,
   type LocalPreview
 } from '../../shared/local-config'
+import { cloneLocal } from './clone'
 
 export function isObject(value: unknown): value is LocalObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -15,7 +16,7 @@ export function isObject(value: unknown): value is LocalObject {
 
 export function compileLocalConfig(draft: LocalDraft): LocalPreview {
   const errors: string[] = []
-  const config: LocalObject = structuredClone(draft.preserved || {})
+  const config: LocalObject = cloneLocal(draft.preserved || {})
   for (const key of Object.keys(LOCAL_MODULES)) {
     try {
       const value: unknown = parse(draft.modules[key])
@@ -98,7 +99,7 @@ export function compileLocalConfig(draft: LocalDraft): LocalPreview {
           errors.push(`订阅 ${source.name}: 更新间隔必须是非负整数`)
         providers[source.name] = {
           ...(source.proxy ? { proxy: source.proxy } : {}),
-          ...structuredClone(source.providerOptions || {}),
+          ...cloneLocal(source.providerOptions || {}),
           ...(source.ageSecretKey ? { 'age-secret-key': source.ageSecretKey } : {}),
           type: 'http',
           url: source.url,
@@ -123,7 +124,7 @@ export function compileLocalConfig(draft: LocalDraft): LocalPreview {
         }
       } else if (source.mode === 'inline')
         providers[source.name] = {
-          ...structuredClone(source.providerOptions || {}),
+          ...cloneLocal(source.providerOptions || {}),
           type: 'inline',
           payload: nodes
         }

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'util'
 import type { LocalDraft, LocalObject, LocalPreview } from '../../shared/local-config'
 import { parseLocalRule, ruleSetNames } from '../../shared/local-rules'
 import { parse, stringify } from '../utils/yaml'
+import { cloneLocal } from './clone'
 import { isObject } from './compiler'
 
 export interface RemovedLocalResources {
@@ -86,7 +87,7 @@ export function cleanupLocalConfig(config: LocalObject, removed: RemovedLocalRes
   }
   for (const group of list(config['proxy-groups'])) {
     if (!isObject(group)) continue
-    const previous = structuredClone(group)
+    const previous = cloneLocal(group)
     if (Array.isArray(group.proxies))
       group.proxies = group.proxies.filter((name) => !gone(removed.outbounds, name))
     if (Array.isArray(group.use))
@@ -223,17 +224,17 @@ export function cleanupLocalConfig(config: LocalObject, removed: RemovedLocalRes
 }
 
 export function cleanupLocalDraft(draft: LocalDraft, removed: RemovedLocalResources): LocalDraft {
-  const next = structuredClone(draft)
+  const next = cloneLocal(draft)
   const config = Object.fromEntries(
     Object.entries(next.modules).map(([key, value]) => [key, parse(value)])
   )
-  const previous = structuredClone(config)
+  const previous = cloneLocal(config)
   cleanupLocalConfig(config, removed)
   for (const key of Object.keys(next.modules)) {
     if (!isDeepStrictEqual(config[key], previous[key])) next.modules[key] = stringify(config[key])
   }
   if (isObject(config.general)) {
-    const general = structuredClone(config.general)
+    const general = cloneLocal(config.general)
     cleanupLocalConfig(general, removed)
     if (!isDeepStrictEqual(general, config.general)) next.modules.general = stringify(general)
   }

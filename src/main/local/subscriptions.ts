@@ -1,6 +1,7 @@
 import type { LocalDraft, LocalObject, LocalSource } from '../../shared/local-config'
 import { isHttpUrl } from '../utils/url'
 import { parse, stringify } from '../utils/yaml'
+import { cloneLocal } from './clone'
 import { readLocalGroups } from './groups'
 
 export function canUseHttpProvider(item: Pick<IProfileItem, 'type' | 'substore' | 'url'>): boolean {
@@ -30,7 +31,7 @@ export async function resolveLocalDraft(draft: LocalDraft): Promise<LocalDraft> 
       if (!Array.isArray(profile?.proxies) || profile.proxies.length === 0) {
         throw new Error(`订阅 ${item.name}: 没有可导入的 proxies 节点`)
       }
-      proxies = structuredClone(profile.proxies) as LocalObject[]
+      proxies = cloneLocal(profile.proxies) as LocalObject[]
       for (const node of proxies) {
         if (
           typeof node['dialer-proxy'] === 'string' &&
