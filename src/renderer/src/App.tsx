@@ -92,6 +92,8 @@ const App: React.FC = () => {
   }
   useDeferredRoutePreload()
   const { setTheme, systemTheme } = useTheme()
+  const setThemeRef = useRef(setTheme)
+  setThemeRef.current = setTheme
   const navigate: NavigateFunction = useNavigate()
   const location = useLocation()
   const page = useRoutes(routes)
@@ -162,9 +164,12 @@ const App: React.FC = () => {
 
   useEffect(() => {
     setNativeTheme(appTheme)
-    setTheme(appTheme)
+    // next-themes returns a new setTheme whenever the theme changes, so calling it directly
+    // here would make the effect re-run and snap the theme back to the old appTheme while
+    // the config update is still in flight, causing a flash.
+    setThemeRef.current(appTheme)
     setTitlebar()
-  }, [appTheme, systemTheme, setTheme, setTitlebar])
+  }, [appTheme, systemTheme, setTitlebar])
 
   useEffect(() => {
     applyTheme(customTheme || 'default.css').then(() => {
