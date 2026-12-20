@@ -105,8 +105,68 @@ const loadGroupExpandState = (): GroupExpandState => {
   return { byName: {} }
 }
 
-function getProviderName(proxy: IMihomoProxy | IMihomoGroup): string | undefined {
+function getProviderName(
+  proxy: IMihomoProxy | IMihomoGroup | IMihomoMixedGroup
+): string | undefined {
   return 'provider-name' in proxy ? proxy['provider-name'] : undefined
+}
+
+export function getProxyKey(proxy: IMihomoProxy | IMihomoGroup | IMihomoMixedGroup): string {
+  return JSON.stringify([getProviderName(proxy) || null, proxy.name])
+}
+
+function parseHistoryTime(time: string): number {
+  const parsed = Date.parse(time)
+  return Number.isNaN(parsed) ? 0 : parsed
+}
+
+function appendDelayEntries(
+  history: IMihomoHistory[] | undefined,
+  entries: IMihomoHistory[]
+): IMihomoHistory[] {
+  const existing = history ?? []
+  const merged = [...existing, ...entries]
+  if (merged.length <= 1) return merged
+
+  // 仅在时间戳乱序时重排，确保最新测速结果始终位于末尾
+  let prevTime = parseHistoryTime(merged[0].time)
+  for (let i = 1; i < merged.length; i++) {
+    const currTime = parseHistoryTime(merged[i].time)
+    if (currTime < prevTime) {
+      return merged.sort((a, b) => parseHistoryTime(a.time) - parseHistoryTime(b.time))
+    }
+    prevTime = currTime
+  }
+  return merged
+}
+
+export function applyDelayResults(
+  current: IMihomoMixedGroup[] | undefined,
+  results: Map<string, IMihomoHistory[]>
+): IMihomoMixedGroup[] | undefined {
+  if (!current || results.size === 0) return current
+  let changed = false
+  const next = current.map((group) => {
+    const ownEntries = results.get(getProxyKey(group))
+    let groupChanged = false
+    const all = group.all.map((p) => {
+      const entries = results.get(getProxyKey(p))
+      if (!entries || entries.length === 0) return p
+      groupChanged = true
+      return { ...p, history: appendDelayEntries(p.history, entries) }
+    })
+    const hasOwnUpdate = ownEntries !== undefined && ownEntries.length > 0
+    if (!groupChanged && !hasOwnUpdate) return group
+    changed = true
+    return {
+      ...group,
+      ...(ownEntries && ownEntries.length > 0
+        ? { history: appendDelayEntries(group.history, ownEntries) }
+        : {}),
+      ...(groupChanged ? { all } : {})
+    }
+  })
+  return changed ? next : current
 }
 
 // 自定义 hook 用于管理展开状态
@@ -401,11 +461,11 @@ const Proxies: React.FC = () => {
   )
 
   // 组测速时逐节点写回会造成 O(N²) 分配与 N 次 allProxies 重算
-  const pendingDelayResults = useRef<Map<string, Map<string, { time: string; delay: number }>>>(
-    new Map()
-  )
+  // 按 provider + name 聚合，避免跨组不同步以及不同 provider 同名节点冲突
+  const pendingDelayResults = useRef<Map<string, IMihomoHistory[]>>(new Map())
   const pendingDelayDone = useRef<Map<number, Set<string>>>(new Map())
   const flushDelayTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isMountedRef = useRef(true)
 
   const flushDelayResults = useCallback((): void => {
     if (flushDelayTimer.current) {
@@ -421,31 +481,10 @@ const Proxies: React.FC = () => {
     pendingDelayDone.current = new Map()
 
     if (results.size > 0) {
-      mutate(
-        (current) => {
-          if (!current) return current
-          let changed = false
-          const next = current.map((group) => {
-            const groupResults = results.get(group.name)
-            if (!groupResults || groupResults.size === 0) return group
-            let groupChanged = false
-            const all = group.all.map((p) => {
-              const entry = groupResults.get(p.name)
-              if (!entry) return p
-              groupChanged = true
-              return { ...p, history: [...p.history, entry] }
-            })
-            if (!groupChanged) return group
-            changed = true
-            return { ...group, all }
-          })
-          return changed ? next : current
-        },
-        { revalidate: false }
-      )
+      mutate((current) => applyDelayResults(current, results), { revalidate: false })
     }
 
-    if (done.size > 0) {
+    if (done.size > 0 && isMountedRef.current) {
       setDelaying((prev) => {
         let changed = false
         const next = [...prev]
@@ -467,17 +506,25 @@ const Proxies: React.FC = () => {
     }
   }, [mutate])
 
+  const flushDelayResultsRef = useRef(flushDelayResults)
+  useEffect(() => {
+    flushDelayResultsRef.current = flushDelayResults
+  }, [flushDelayResults])
+
   const scheduleFlushDelayResults = useCallback((): void => {
     if (flushDelayTimer.current) return
     flushDelayTimer.current = setTimeout(flushDelayResults, 200)
   }, [flushDelayResults])
 
   useEffect(() => {
+    isMountedRef.current = true
     return (): void => {
+      isMountedRef.current = false
       if (flushDelayTimer.current) {
         clearTimeout(flushDelayTimer.current)
         flushDelayTimer.current = null
       }
+      flushDelayResultsRef.current()
     }
   }, [])
 
@@ -508,16 +555,17 @@ const Proxies: React.FC = () => {
           } catch {
             // ignore
           }
-          const groupName = groups[index].name
-          let groupResults = pendingDelayResults.current.get(groupName)
-          if (!groupResults) {
-            groupResults = new Map()
-            pendingDelayResults.current.set(groupName, groupResults)
-          }
-          groupResults.set(proxy.name, {
+          const proxyKey = getProxyKey(proxy)
+          const entry: IMihomoHistory = {
             time: new Date().toISOString(),
             delay: res?.delay ?? 0
-          })
+          }
+          const entries = pendingDelayResults.current.get(proxyKey)
+          if (entries) {
+            entries.push(entry)
+          } else {
+            pendingDelayResults.current.set(proxyKey, [entry])
+          }
 
           let groupDone = pendingDelayDone.current.get(index)
           if (!groupDone) {
