@@ -44,7 +44,9 @@ const mocks = vi.hoisted(() => ({
   generateProfile: vi.fn(),
   hotReload: vi.fn(),
   restartCore: vi.fn(),
-  yamlMaxAliasCount: 100
+  yamlMaxAliasCount: 100,
+  useHotReloadProfile: false,
+  diffWorkDir: false
 }))
 
 vi.mock('electron', () => ({ app: { getVersion: () => '2.0.0' } }))
@@ -124,7 +126,9 @@ vi.mock('./app', () => ({
       core: 'mihomo',
       subscriptionTimeout: 30000,
       userAgent: 'mihomo.party/v2.0.0 (clash.meta)',
-      yamlMaxAliasCount: mocks.yamlMaxAliasCount
+      yamlMaxAliasCount: mocks.yamlMaxAliasCount,
+      useHotReloadProfile: mocks.useHotReloadProfile,
+      diffWorkDir: mocks.diffWorkDir
     })
 }))
 vi.mock('./controledMihomo', () => ({
@@ -176,6 +180,8 @@ beforeEach(async () => {
   mocks.checkProfileConfig.mockResolvedValue(undefined)
   mocks.hotReload.mockResolvedValue(undefined)
   mocks.yamlMaxAliasCount = 100
+  mocks.useHotReloadProfile = false
+  mocks.diffWorkDir = false
   // the plugin record the schedule is read from at write time
   mocks.getPluginItem.mockResolvedValue({ id: 'pg', interval: 60, autoUpdate: true })
   // the module caches must match the freshly written files (all real writes go through the queue and keep them in sync)
@@ -1017,5 +1023,23 @@ describe('plugin subscription validation follow-ups (V7 regressions)', () => {
       interval: 30,
       autoUpdate: false
     })
+  })
+})
+
+describe('changeCurrentProfile reload strategy', () => {
+  it('uses mihomoHotReloadConfig when useHotReloadProfile is true and diffWorkDir is false', async () => {
+    mocks.useHotReloadProfile = true
+    mocks.diffWorkDir = false
+    await changeCurrentProfile('other')
+    expect(mocks.hotReload).toHaveBeenCalledTimes(1)
+    expect(mocks.restartCore).not.toHaveBeenCalled()
+  })
+
+  it('restarts the core instead of hot reloading when diffWorkDir is true', async () => {
+    mocks.useHotReloadProfile = true
+    mocks.diffWorkDir = true
+    await changeCurrentProfile('other')
+    expect(mocks.restartCore).toHaveBeenCalledTimes(1)
+    expect(mocks.hotReload).not.toHaveBeenCalled()
   })
 })
