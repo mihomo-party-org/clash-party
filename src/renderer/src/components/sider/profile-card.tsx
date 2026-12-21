@@ -13,7 +13,6 @@ import React, { lazy, Suspense, useState } from 'react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { TiFolder } from 'react-icons/ti'
 import { useTranslation } from 'react-i18next'
-import { isLocalProfile } from '../../../../shared/local-config'
 import SiderItem from './sider-item'
 
 const ConfigViewer = lazy(() => import('./config-viewer'))
@@ -195,7 +194,7 @@ const ProfileCard: React.FC<Props> = (props) => {
                 <small>{dayjs(info.updated).fromNow()}</small>
               </div>
             )}
-            {isLocalProfile(info) && (
+            {info.type === 'local' && !info.pluginId && (
               <div
                 className={`mt-2 flex justify-between ${match ? 'text-primary-foreground' : 'text-foreground'}`}
               >
