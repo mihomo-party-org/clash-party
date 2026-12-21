@@ -75,6 +75,9 @@ function disposeStreamSocket(ws: WebSocket): void {
   ws.onclose = null
   ws.onerror = null
   ws.removeAllListeners()
+  // terminate() on a socket that is still connecting makes ws emit 'error' on the next tick.
+  // Without a listener that error becomes an uncaught exception in the main process (#2371).
+  ws.on('error', () => {})
 
   if (ws.readyState === WebSocket.OPEN) {
     ws.close()

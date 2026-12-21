@@ -10,6 +10,7 @@ interface FakeSocket {
   close: ReturnType<typeof vi.fn>
   terminate: ReturnType<typeof vi.fn>
   removeAllListeners: ReturnType<typeof vi.fn>
+  on: ReturnType<typeof vi.fn>
 }
 
 const h = vi.hoisted(() => ({
@@ -41,6 +42,7 @@ vi.mock('ws', () => {
       this.readyState = 3
     })
     removeAllListeners = vi.fn()
+    on = vi.fn()
 
     constructor(url: string, _options?: unknown) {
       this.url = url
