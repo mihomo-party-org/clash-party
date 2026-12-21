@@ -12,6 +12,8 @@ const execFilePromise = promisify(execFile)
 // 常量
 const CORE_READY_MAX_RETRIES = 30
 const CORE_READY_RETRY_INTERVAL_MS = 100
+// 开机/繁忙机器枚举进程可能超 3 秒，超时会漏掉提权内核（#2322）
+export const WINDOWS_PROCESS_SCAN_TIMEOUT = 10000
 const windowsCoreExecutables = [
   'mihomo.exe',
   'mihomo-alpha.exe',
@@ -300,6 +302,6 @@ export async function isInaccessibleCoreProcess(pid: number): Promise<boolean> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EPERM') return false
   }
-  // 只在 EPERM 时才会走到这里；任务列表在繁忙的机器上可能超过 3 秒，超时就会漏判
-  return processNameMatches(pid, windowsCoreExecutables, 5000)
+  // 只在 EPERM 时才会走到这里；与全量进程扫描共用超时，避免繁忙机器漏判
+  return processNameMatches(pid, windowsCoreExecutables, WINDOWS_PROCESS_SCAN_TIMEOUT)
 }

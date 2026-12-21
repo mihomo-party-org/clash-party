@@ -1,4 +1,4 @@
-import { exec, execFile } from 'child_process'
+import { execFile } from 'child_process'
 import { existsSync } from 'fs'
 import {
   chmod,
@@ -36,9 +36,12 @@ import {
   isRootOwnedSecureBinary,
   runElevatedLinuxCommand
 } from './linuxElevation'
-import { isInaccessibleCoreProcess, parseWindowsCorePids } from './process'
+import {
+  isInaccessibleCoreProcess,
+  parseWindowsCorePids,
+  WINDOWS_PROCESS_SCAN_TIMEOUT
+} from './process'
 
-const execPromise = promisify(exec)
 const execFilePromise = promisify(execFile)
 
 // 内核名称白名单：随包内核位于 sidecar，mihomo-specific 在 systemd 服务模式下经授权暂存至 /var/lib/clash-party/cores
@@ -50,8 +53,6 @@ type StopCoreBeforeAdminRestart = (force?: boolean) => Promise<void>
 const ADMIN_RESTART_WAIT_PID_ARG = '--admin-restart-wait-pid='
 // 旧实例停止 Core 最多需要几秒，超时后照常启动
 const ADMIN_RESTART_WAIT_TIMEOUT = 10000
-// 枚举全部进程的 tasklist 在开机或繁忙时可能要 3 秒以上，超时就漏掉提权内核（#2322）
-const WINDOWS_PROCESS_SCAN_TIMEOUT = 10000
 
 let stopCoreBeforeAdminRestart: StopCoreBeforeAdminRestart | null = null
 
@@ -251,20 +252,19 @@ export async function checkHighPrivilegeCore(): Promise<boolean> {
     managerLogger.info(`Checking high privilege core: ${corePath}`)
 
     if (process.platform === 'win32') {
-      if (!existsSync(corePath)) {
-        managerLogger.info('Core file does not exist')
-        return false
-      }
-
       if (await checkElevatedPidFileCore()) {
         managerLogger.info('Found high privilege core left by lightweight mode')
         return true
       }
 
-      const hasHighPrivilegeProcess = await checkHighPrivilegeMihomoProcess()
-      if (hasHighPrivilegeProcess) {
+      if (await checkHighPrivilegeMihomoProcess()) {
         managerLogger.info('Found high privilege mihomo process running')
         return true
+      }
+
+      if (!existsSync(corePath)) {
+        managerLogger.info('Core file does not exist')
+        return false
       }
 
       const isAdmin = await checkAdminPrivileges()
@@ -293,102 +293,64 @@ async function checkElevatedPidFileCore(): Promise<boolean> {
 }
 
 async function checkHighPrivilegeMihomoProcess(): Promise<boolean> {
-  const mihomoExecutables =
-    process.platform === 'win32'
-      ? ['mihomo.exe', 'mihomo-alpha.exe', 'mihomo-smart.exe']
-      : ['mihomo', 'mihomo-alpha', 'mihomo-smart']
-
+  let stdout = ''
   try {
-    if (process.platform === 'win32') {
-      let stdout = ''
-      try {
-        const result = await execFilePromise('tasklist', ['/FO', 'CSV', '/NH'], {
-          windowsHide: true,
-          timeout: WINDOWS_PROCESS_SCAN_TIMEOUT,
-          maxBuffer: 4 * 1024 * 1024
-        })
-        stdout = result.stdout
-      } catch (error) {
-        managerLogger.error('Failed to list processes via tasklist', error)
-        return false
-      }
+    const result = await execFilePromise('tasklist', ['/FO', 'CSV', '/NH'], {
+      windowsHide: true,
+      timeout: WINDOWS_PROCESS_SCAN_TIMEOUT,
+      maxBuffer: 4 * 1024 * 1024
+    })
+    stdout = result.stdout
+  } catch (error) {
+    managerLogger.error('Failed to list processes via tasklist', error)
+    return false
+  }
 
-      // 只检查本会话和服务会话里的内核，其他已登录用户的内核不算
-      const candidatePids = parseWindowsCorePids(stdout)
+  // 只检查本会话和服务会话里的内核，其他已登录用户的内核不算
+  const candidatePids = parseWindowsCorePids(stdout)
 
-      if (candidatePids.length === 0) {
-        managerLogger.info('No mihomo processes found running')
-        return false
-      }
+  if (candidatePids.length === 0) {
+    managerLogger.info('No mihomo processes found running')
+    return false
+  }
 
-      managerLogger.info(`Found ${candidatePids.length} mihomo processes running`)
+  managerLogger.info(`Found ${candidatePids.length} mihomo processes running`)
 
-      const pidArgs = candidatePids.join(',')
-      try {
-        const { stdout: processInfo } = await execFilePromise(
-          'powershell',
-          [
-            '-NoProfile',
-            '-Command',
-            `Get-Process -Id ${pidArgs} -ErrorAction SilentlyContinue | Select-Object Name,Id,Path | ConvertTo-Json -Compress`
-          ],
-          { windowsHide: true, timeout: WINDOWS_PROCESS_SCAN_TIMEOUT, maxBuffer: 4 * 1024 * 1024 }
-        )
+  const pidArgs = candidatePids.join(',')
+  try {
+    const { stdout: processInfo } = await execFilePromise(
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        `Get-Process -Id ${pidArgs} -ErrorAction SilentlyContinue | Select-Object Name,Id,Path | ConvertTo-Json -Compress`
+      ],
+      { windowsHide: true, timeout: WINDOWS_PROCESS_SCAN_TIMEOUT, maxBuffer: 4 * 1024 * 1024 }
+    )
 
-        if (!processInfo.trim()) return false
+    if (!processInfo.trim()) return false
 
-        const parsed = JSON.parse(processInfo)
-        const list = Array.isArray(parsed) ? parsed : [parsed]
-        for (const proc of list) {
-          if (
-            proc &&
-            typeof proc.Name === 'string' &&
-            proc.Name.toLowerCase().includes('mihomo') &&
-            proc.Path === null
-          ) {
-            return true
-          }
-        }
-      } catch (error) {
-        managerLogger.info('PowerShell process inspection failed', error)
-      }
-    } else {
-      let foundProcesses = false
-
-      for (const executable of mihomoExecutables) {
-        try {
-          const { stdout } = await execPromise(`ps aux | grep ${executable} | grep -v grep`)
-          const lines = stdout
-            .split('\n')
-            .filter((line) => line.trim() && line.includes(executable))
-
-          if (lines.length > 0) {
-            foundProcesses = true
-            managerLogger.info(`Found ${lines.length} ${executable} processes running`)
-
-            for (const line of lines) {
-              const parts = line.trim().split(/\s+/)
-              if (parts.length >= 1) {
-                const user = parts[0]
-                managerLogger.info(`${executable} process running as user: ${user}`)
-
-                if (user === 'root') {
-                  return true
-                }
-              }
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      if (!foundProcesses) {
-        managerLogger.info('No mihomo processes found running')
+    const parsed = JSON.parse(processInfo)
+    const list = Array.isArray(parsed) ? parsed : [parsed]
+    for (const proc of list) {
+      if (
+        proc &&
+        typeof proc.Name === 'string' &&
+        proc.Name.toLowerCase().includes('mihomo') &&
+        proc.Path === null
+      ) {
+        return true
       }
     }
   } catch (error) {
-    managerLogger.error('Failed to check high privilege mihomo process', error)
+    managerLogger.info('PowerShell process inspection failed', error)
+    for (const pid of candidatePids) {
+      try {
+        process.kill(pid, 0)
+      } catch (killError) {
+        if ((killError as NodeJS.ErrnoException).code === 'EPERM') return true
+      }
+    }
   }
 
   return false

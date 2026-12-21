@@ -687,11 +687,25 @@ describe('checkHighPrivilegeCore on Windows', () => {
     return mocks.execFile.mock.calls.filter((call) => call[0] === 'powershell')
   }
 
+  let killSpy: ReturnType<typeof vi.spyOn> | undefined
+
   beforeEach(() => {
     setPlatform('win32')
     mocks.existsSync.mockReturnValue(true)
     mocks.checkAdminPrivileges.mockResolvedValue(false)
   })
+
+  afterEach(() => {
+    killSpy?.mockRestore()
+    killSpy = undefined
+  })
+
+  function mockKill(killError?: string): void {
+    killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+      if (killError) throw Object.assign(new Error(killError), { code: killError })
+      return true
+    })
+  }
 
   it("ignores another signed-in user's core", async () => {
     // A standard user cannot read the Path of an administrator's processes, which made
@@ -753,22 +767,13 @@ describe('checkHighPrivilegeCore on Windows', () => {
     const scan = mocks.execFile.mock.calls.find(
       (call) => call[0] === 'tasklist' && !(call[1] as string[]).includes('/FI')
     )
-    expect((scan?.[2] as { timeout: number }).timeout).toBeGreaterThanOrEqual(10000)
+    expect((scan?.[2] as { timeout: number }).timeout).toBe(10000)
   })
 
   describe("lightweight mode's core.pid (#2322)", () => {
-    let killSpy: ReturnType<typeof vi.spyOn>
-
-    afterEach(() => {
-      killSpy.mockRestore()
-    })
-
     function mockPidFileCore(pid: number, killError?: string): void {
       mocks.readFile.mockResolvedValue(`${pid}\n`)
-      killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
-        if (killError) throw Object.assign(new Error(killError), { code: killError })
-        return true
-      })
+      mockKill(killError)
     }
 
     it('detects the elevated core even when the full process scan times out', async () => {
@@ -790,7 +795,7 @@ describe('checkHighPrivilegeCore on Windows', () => {
       expect(killSpy).toHaveBeenCalledWith(13848, 0)
       // the PID lookup must not give up sooner than the full list took on the reporter's machine
       const lookup = mocks.execFile.mock.calls.find((call) => (call[1] as string[]).includes('/FI'))
-      expect((lookup?.[2] as { timeout: number }).timeout).toBeGreaterThanOrEqual(5000)
+      expect((lookup?.[2] as { timeout: number }).timeout).toBe(10000)
     })
 
     it('does not treat a PID reused by another program as the core', async () => {
@@ -819,10 +824,86 @@ describe('checkHighPrivilegeCore on Windows', () => {
         expect(
           mocks.execFile.mock.calls.some((call) => (call[1] as string[]).includes('/FI'))
         ).toBe(false)
-        killSpy.mockRestore()
+        killSpy?.mockRestore()
         mocks.execFile.mockClear()
       }
     })
+  })
+
+  describe('missing core path and PowerShell fallback', () => {
+    function mockPowerShellFailure(tasklist: string[]): void {
+      mocks.execFile.mockImplementation(
+        (file: string, _args: string[], _options: unknown, cb: ExecCallback) => {
+          if (file === 'tasklist') cb(null, { stdout: tasklist.join('\r\n'), stderr: '' })
+          else cb(new Error('PowerShell failed'))
+        }
+      )
+    }
+
+    it('still detects an elevated core in core.pid when the core file is missing', async () => {
+      mocks.existsSync.mockReturnValue(false)
+      mocks.readFile.mockResolvedValue('13848\n')
+      mockKill('EPERM')
+      mocks.execFile.mockImplementation(
+        (_file: string, args: string[], _options: unknown, cb: ExecCallback) => {
+          if (args.includes('/FI')) {
+            cb(null, {
+              stdout: '"mihomo-smart.exe","13848","Console","1","50,000 K"',
+              stderr: ''
+            })
+          } else {
+            cb(new Error('Command failed: tasklist /FO CSV /NH'))
+          }
+        }
+      )
+      const { checkHighPrivilegeCore } = await import('./permissions')
+
+      expect(await checkHighPrivilegeCore()).toBe(true)
+      expect(killSpy).toHaveBeenCalledWith(13848, 0)
+      expect(mocks.checkAdminPrivileges).not.toHaveBeenCalled()
+    })
+
+    it('still detects a running same-session elevated mihomo process when the core file is missing', async () => {
+      mocks.existsSync.mockReturnValue(false)
+      mockCommands(
+        [row('Clash Party.exe', process.pid, 1), row('mihomo.exe', 4321, 1)],
+        [{ Name: 'mihomo', Id: 4321, Path: null }]
+      )
+      const { checkHighPrivilegeCore } = await import('./permissions')
+
+      expect(await checkHighPrivilegeCore()).toBe(true)
+      expect(mocks.checkAdminPrivileges).not.toHaveBeenCalled()
+    })
+
+    it('returns false without checking admin privileges when the core file is missing and no elevated core is running', async () => {
+      mocks.existsSync.mockReturnValue(false)
+      mockCommands([row('Clash Party.exe', process.pid, 1)], [])
+      const { checkHighPrivilegeCore } = await import('./permissions')
+
+      expect(await checkHighPrivilegeCore()).toBe(false)
+      expect(mocks.checkAdminPrivileges).not.toHaveBeenCalled()
+    })
+
+    it('treats an inaccessible candidate process as elevated when PowerShell inspection fails', async () => {
+      mockKill('EPERM')
+      mockPowerShellFailure([row('Clash Party.exe', process.pid, 1), row('mihomo.exe', 4321, 1)])
+      const { checkHighPrivilegeCore } = await import('./permissions')
+
+      expect(await checkHighPrivilegeCore()).toBe(true)
+      expect(killSpy).toHaveBeenCalledWith(4321, 0)
+    })
+
+    it.each([undefined, 'ESRCH'])(
+      'does not report an elevated core when PowerShell inspection fails and process.kill returns %s',
+      async (killError) => {
+        mockKill(killError)
+        mockPowerShellFailure([row('Clash Party.exe', process.pid, 1), row('mihomo.exe', 4321, 1)])
+        const { checkHighPrivilegeCore } = await import('./permissions')
+
+        expect(await checkHighPrivilegeCore()).toBe(false)
+        expect(killSpy).toHaveBeenCalledWith(4321, 0)
+      }
+    )
   })
 })
 
