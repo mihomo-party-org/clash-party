@@ -2,7 +2,7 @@ import { access, mkdtemp, readFile, rm, unlink } from 'fs/promises'
 import { constants, existsSync } from 'fs'
 import { execFile } from 'child_process'
 import { isAbsolute, join, relative, resolve } from 'path'
-import { promisify } from 'util'
+import { isDeepStrictEqual, promisify } from 'util'
 import { randomBytes } from 'crypto'
 import { Agent, globalAgent } from 'https'
 import { createSecureContext } from 'tls'
@@ -257,11 +257,34 @@ export async function updateProfileItem(
   }
 }
 
+// Settings saved while a refresh was downloading (a new name, an Age key...) must survive
+// the refresh writing its result back (#2365). `before` is the entry the refresh started
+// from; any field that differs from it in `latest` was changed meanwhile and is kept.
+function keepSettingsSavedDuringRefresh(
+  refreshed: IProfileItem,
+  before: IProfileItem,
+  latest: IProfileItem
+): IProfileItem {
+  const merged: Record<string, unknown> = { ...refreshed }
+  const beforeFields = before as unknown as Record<string, unknown>
+  const latestFields = latest as unknown as Record<string, unknown>
+  for (const key of new Set([...Object.keys(beforeFields), ...Object.keys(latestFields)])) {
+    if (isDeepStrictEqual(latestFields[key], beforeFields[key])) continue
+    if (latestFields[key] === undefined) delete merged[key]
+    else merged[key] = latestFields[key]
+  }
+  return merged as unknown as IProfileItem
+}
+
 export async function addProfileItem(
-  item: Partial<IProfileItem>,
+  requested: Partial<IProfileItem>,
   sourceOptions?: LocalSubscriptionOptions
 ): Promise<IProfileItem> {
-  const previous = item.id ? await getProfileItem(item.id) : undefined
+  const previous = requested.id ? await getProfileItem(requested.id) : undefined
+  // An existing id means a refresh. Callers may hold a copy read long before: the startup
+  // updater and "update all" read every profile once and then download them one by one.
+  // The saved entry has the user's current settings, such as the Age key (#2365).
+  const item: Partial<IProfileItem> = previous ? { ...requested, ...previous } : requested
   const sourceProfile = sourceOptions !== undefined || Boolean(previous?.nodeSource)
   const previousContent =
     sourceProfile && previous && existsSync(profilePath(previous.id))
@@ -282,7 +305,9 @@ export async function addProfileItem(
   await updateProfileConfig((config) => {
     const existingIndex = config.items.findIndex((i) => i.id === newItem.id)
     if (existingIndex !== -1) {
-      config.items[existingIndex] = newItem
+      config.items[existingIndex] = previous
+        ? keepSettingsSavedDuringRefresh(newItem, previous, config.items[existingIndex])
+        : newItem
     } else {
       config.items.push(newItem)
     }

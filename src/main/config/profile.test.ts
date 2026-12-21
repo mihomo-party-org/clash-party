@@ -493,6 +493,58 @@ describe('custom profile homepage', () => {
   )
 })
 
+describe('subscription refresh and settings saved meanwhile (#2365)', () => {
+  const remote = async () => {
+    const item = await getProfileItem('remote')
+    if (!item) throw new Error('Missing remote profile')
+    return item
+  }
+
+  it('refreshes with the saved settings when given an older copy of the profile', async () => {
+    const stale = { ...(await remote()), url: 'https://example.test/sub' }
+    await updateProfileItem(stale)
+    await updateProfileItem({ ...stale, ageSecretKey: 'AGE-SECRET-KEY-1NEW' })
+
+    // e.g. the startup updater, which reads every profile once and then refreshes them in turn
+    await addProfileItem(stale)
+
+    expect(mocks.axiosGet.mock.calls[0][0]).toBe('https://example.test/sub')
+    expect(await remote()).toMatchObject({ ageSecretKey: 'AGE-SECRET-KEY-1NEW' })
+  })
+
+  it('keeps settings saved while the download was running', async () => {
+    const item = { ...(await remote()), url: 'https://example.test/sub', name: 'Remote' }
+    await updateProfileItem(item)
+    let finishDownload!: () => void
+    mocks.axiosGet.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishDownload = () =>
+            resolve({
+              status: 200,
+              data: newProfile,
+              headers: {
+                'content-type': 'text/yaml',
+                'subscription-userinfo': 'upload=1; download=2; total=3; expire=0'
+              }
+            })
+        })
+    )
+
+    const refreshing = addProfileItem(item)
+    await vi.waitFor(() => expect(mocks.axiosGet).toHaveBeenCalled())
+    await updateProfileItem({ ...item, name: 'Renamed', ageSecretKey: 'AGE-SECRET-KEY-1NEW' })
+    finishDownload()
+    await refreshing
+
+    expect(await remote()).toMatchObject({
+      name: 'Renamed',
+      ageSecretKey: 'AGE-SECRET-KEY-1NEW',
+      extra: { upload: 1, download: 2, total: 3, expire: 0 }
+    })
+  })
+})
+
 describe('subscription TLS', () => {
   it.each([false, true])(
     'offers hybrid and classic groups for metadata and downloads (proxy: %s)',
