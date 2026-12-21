@@ -206,6 +206,24 @@ const Mihomo: React.FC = () => {
     }
   }
 
+  // The system proxy and the PAC script point at these ports, so apply it again after a port
+  // changes. Otherwise turning the mixed port off leaves it on a closed port (#1572).
+  const onChangePort = async (patch: Partial<IMihomoConfig>): Promise<void> => {
+    await onChangeNeedRestart(patch)
+    if (!sysProxy?.enable) return
+    try {
+      await triggerSysProxy(true)
+    } catch (e) {
+      // The old setting is removed before the new one is applied, so the system proxy is off
+      // now (e.g. no port is left). Show it as off, like the system proxy switch does.
+      await patchAppConfig({ sysProxy: { enable: false } })
+      updateTrayIconImmediate(false, controledMihomoConfig?.tun?.enable ?? false)
+      window.electron.ipcRenderer.send('updateFloatingWindow')
+      window.electron.ipcRenderer.send('updateTrayMenu')
+      toast.error(String(e))
+    }
+  }
+
   const upgradeExternalUi = async (): Promise<void> => {
     try {
       setUpgradingExternalUi(true)
@@ -748,9 +766,9 @@ const Mihomo: React.FC = () => {
                   patchAppConfig({ enableMixedPort: value })
                   if (value) {
                     const port = appConfig?.showMixedPort
-                    onChangeNeedRestart({ 'mixed-port': port })
+                    onChangePort({ 'mixed-port': port })
                   } else {
-                    onChangeNeedRestart({ 'mixed-port': 0 })
+                    onChangePort({ 'mixed-port': 0 })
                   }
                 }}
               />
@@ -764,7 +782,7 @@ const Mihomo: React.FC = () => {
                   color="primary"
                   className="mr-2"
                   onPress={async () => {
-                    await onChangeNeedRestart({ 'socks-port': socksPortInput })
+                    await onChangePort({ 'socks-port': socksPortInput })
                   }}
                 >
                   {t('mihomo.confirm')}
@@ -809,9 +827,9 @@ const Mihomo: React.FC = () => {
                   patchAppConfig({ enableSocksPort: value })
                   if (value) {
                     const port = appConfig?.showSocksPort ?? socksPort
-                    onChangeNeedRestart({ 'socks-port': port })
+                    onChangePort({ 'socks-port': port })
                   } else {
-                    onChangeNeedRestart({ 'socks-port': 0 })
+                    onChangePort({ 'socks-port': 0 })
                   }
                 }}
               />
@@ -825,7 +843,7 @@ const Mihomo: React.FC = () => {
                   color="primary"
                   className="mr-2"
                   onPress={async () => {
-                    await onChangeNeedRestart({ port: httpPortInput })
+                    await onChangePort({ port: httpPortInput })
                   }}
                 >
                   {t('mihomo.confirm')}
@@ -870,9 +888,9 @@ const Mihomo: React.FC = () => {
                   patchAppConfig({ enableHttpPort: value })
                   if (value) {
                     const port = appConfig?.showHttpPort ?? httpPort
-                    onChangeNeedRestart({ port: port })
+                    onChangePort({ port: port })
                   } else {
-                    onChangeNeedRestart({ port: 0 })
+                    onChangePort({ port: 0 })
                   }
                 }}
               />

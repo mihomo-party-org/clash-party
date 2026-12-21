@@ -497,6 +497,7 @@
   "sniffer.skipSrcAddress.placeholder": "Пример: 192.168.1.1/24",
   "sniffer.saveOnly": "Только сохранить",
   "sysproxy.title": "Системный прокси",
+  "sysproxy.error.noProxyPort": "Нет включённого порта прокси. Включите «Смешанный порт» или «Порт HTTP» в настройках ядра.",
   "sysproxy.host.title": "Хост прокси",
   "sysproxy.host.placeholder": "По умолчанию 127.0.0.1, не изменяйте без необходимости",
   "sysproxy.mode.title": "Режим прокси",

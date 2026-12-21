@@ -539,6 +539,7 @@
   "sniffer.skipSrcAddress.placeholder": "Example: 192.168.1.1/24",
   "sniffer.saveOnly": "Save Only",
   "sysproxy.title": "System Proxy",
+  "sysproxy.error.noProxyPort": "No proxy port is enabled. Turn on Mixed Port or Http Port in Core Settings.",
   "sysproxy.host.title": "Proxy Host",
   "sysproxy.host.placeholder": "Default 127.0.0.1, do not modify unless necessary",
   "sysproxy.mode.title": "Proxy Mode",

@@ -5,8 +5,9 @@ import path from 'path'
 import { triggerAutoProxy, triggerManualProxy } from 'sysproxy-rs'
 import { net } from 'electron'
 import axios from 'axios'
+import i18next from 'i18next'
 import { getAppConfig, getControledMihomoConfig } from '../config'
-import { DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
+import { localProxyPorts } from '../utils/localProxyPorts'
 import { pacPort, startPacServer, stopPacServer } from '../resolve/server'
 import { proxyLogger } from '../utils/logger'
 import { resourcesFilesDir } from '../utils/dirs'
@@ -139,7 +140,11 @@ async function enableSysProxy(helperTimeout?: number, forceManual = false): Prom
   const { sysProxy } = await getAppConfig()
   const { host, bypass = defaultBypass } = sysProxy
   const mode = forceManual ? 'manual' : sysProxy.mode
-  const { 'mixed-port': port = DEFAULT_MIHOMO_PORTS.mixed } = await getControledMihomoConfig()
+  const { http: port = 0, socks = 0 } = localProxyPorts(await getControledMihomoConfig())
+  // with no port to point at, setting the system proxy would only cut this machine off
+  if (mode === 'auto' ? !port && !socks : !port) {
+    throw new Error(i18next.t('sysproxy.error.noProxyPort'))
+  }
   const proxyHost = forceManual ? '127.0.0.1' : host || '127.0.0.1'
   const formattedBypass = bypass
     .map((entry) => entry.trim())

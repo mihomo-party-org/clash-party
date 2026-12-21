@@ -539,6 +539,7 @@
   "sniffer.skipSrcAddress.placeholder": "مثال: 192.168.1.1/24",
   "sniffer.saveOnly": "حفظ فقط",
   "sysproxy.title": "وكيل النظام",
+  "sysproxy.error.noProxyPort": "لا يوجد منفذ وكيل مفعّل. فعّل المنفذ المختلط أو منفذ HTTP في إعدادات النواة.",
   "sysproxy.host.title": "مضيف الوكيل",
   "sysproxy.host.placeholder": "الافتراضي 127.0.0.1، لا تغيّره إلا عند الضرورة",
   "sysproxy.mode.title": "وضع الوكيل",

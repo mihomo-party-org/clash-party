@@ -12,6 +12,7 @@ import subStoreIcon from '../../../resources/subStoreIcon.png?asset'
 import { dataDir, mihomoWorkDir, subStoreDir, substoreLogPath } from '../utils/dirs'
 import { getAppConfig, getControledMihomoConfig } from '../config'
 import { proxyLogger, systemLogger } from '../utils/logger'
+import { fillPacPorts, localProxyPorts } from '../utils/localProxyPorts'
 import { createCappedLogWritableStream } from '../utils/logFile'
 import { DEFAULT_MIHOMO_PORTS, DEFAULT_USE_SUB_STORE } from '../../shared/appConfig'
 
@@ -57,8 +58,7 @@ export async function startPacServer(): Promise<void> {
   }
   const host = cHost || '127.0.0.1'
   let script = pacScript || defaultPacScript
-  const { 'mixed-port': port = DEFAULT_MIHOMO_PORTS.mixed } = await getControledMihomoConfig()
-  script = script.replaceAll('%mixed-port%', port.toString())
+  script = fillPacPorts(script, localProxyPorts(await getControledMihomoConfig()))
   pacPort = await findAvailablePort(10000)
   const server = http.createServer(async (_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/x-ns-proxy-autoconfig' })
