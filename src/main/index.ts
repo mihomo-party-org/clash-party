@@ -19,6 +19,7 @@ import {
   initCoreWatcher
 } from './core/manager'
 import { createTray } from './resolve/tray'
+import { watchMenuBarAppearance } from './resolve/menuBarAppearance'
 import { init, initBasic, showErrorBoxAsync, startSubStoreServices } from './utils/init'
 import { initShortcut } from './resolve/shortcut'
 import { initProfileUpdater } from './core/profileUpdater'
@@ -419,6 +420,7 @@ app
       )
     }
 
+    watchMenuBarAppearance()
     if (!disableTray) {
       uiTasks.push(createTray())
     }
