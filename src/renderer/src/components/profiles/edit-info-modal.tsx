@@ -20,7 +20,7 @@ import {
   Tooltip
 } from '@heroui/react'
 import { toast } from '@renderer/components/base/toast'
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useOverrideConfig } from '@renderer/hooks/use-override-config'
 import { useProfileConfig } from '@renderer/hooks/use-profile-config'
 import { useSWRConfig } from 'swr'
@@ -76,8 +76,10 @@ const EditInfoModal: React.FC<Props> = (props) => {
   const { overrideConfig } = useOverrideConfig()
   const { items: overrideItems = [] } = overrideConfig || {}
   const [values, setValues] = useState({
-    ...item
+    ...item,
+    autoUpdate: isImportMode ? (item.autoUpdate ?? true) : item.autoUpdate
   })
+  const autoNameRef = useRef('')
   const asSource = importTarget === 'source'
   const compact = isImportMode || asSource
   const inputWidth = compact
@@ -106,11 +108,12 @@ const EditInfoModal: React.FC<Props> = (props) => {
             if (
               info.name &&
               info.name !== 'Remote File' &&
-              (!next.name || next.name === 'Remote File')
-            )
+              (!next.name || next.name === 'Remote File' || next.name === autoNameRef.current)
+            ) {
               next.name = info.name
-            if (info.home && !next.customHome && /^https?:\/\//i.test(info.home))
-              next.customHome = info.home
+              autoNameRef.current = info.name
+            }
+            if (info.home && !next.home && /^https?:\/\//i.test(info.home)) next.home = info.home
             if (info.interval && !next.interval) {
               next.interval = info.interval
               next.autoUpdate = true
@@ -139,9 +142,10 @@ const EditInfoModal: React.FC<Props> = (props) => {
     values.updateTimeout
   ])
   useEffect(() => {
-    if (isImportMode || !source || optionsLoaded) return
+    if (!asSource || optionsLoaded) return
+    if (!isImportMode && !source) return
     let active = true
-    getLocalConfig(source.localProfileId)
+    getLocalConfig(source?.localProfileId)
       .then((state) => {
         if (!active) return
         const groups = parse(state.modules['proxy-groups'])
@@ -155,61 +159,65 @@ const EditInfoModal: React.FC<Props> = (props) => {
               .filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
           : []
         setLocalGroupNames(names)
-        const entries =
-          source.mode === 'extract'
-            ? source.proxies.map((node) => `${source.prefix}${node.name}`)
-            : [source.name]
-        const selected = Array.isArray(groups)
-          ? groups
-              .filter(
-                (group): group is Record<string, unknown> =>
-                  group !== null && typeof group === 'object' && !Array.isArray(group)
-              )
-              .filter((group) => {
-                const use = Array.isArray(group.use) ? group.use : []
-                const proxies = Array.isArray(group.proxies) ? group.proxies : []
-                return use.includes(source.name) || entries.some((entry) => proxies.includes(entry))
-              })
-              .map((group) => group.name)
-              .filter((name): name is string => typeof name === 'string')
-          : []
-        const providerOptions = structuredClone(source.providerOptions || {})
-        const header = (providerOptions.header || {}) as Record<string, string[]>
-        const customHeaders: HeaderRow[] = []
-        for (const [name, values] of Object.entries(header)) {
-          const lower = name.toLowerCase()
-          if (lower === 'user-agent' || lower === 'authorization') {
+        if (!isImportMode && source) {
+          const entries =
+            source.mode === 'extract'
+              ? source.proxies.map((node) => `${source.prefix}${node.name}`)
+              : [source.name]
+          const selected = Array.isArray(groups)
+            ? groups
+                .filter(
+                  (group): group is Record<string, unknown> =>
+                    group !== null && typeof group === 'object' && !Array.isArray(group)
+                )
+                .filter((group) => {
+                  const use = Array.isArray(group.use) ? group.use : []
+                  const proxies = Array.isArray(group.proxies) ? group.proxies : []
+                  return (
+                    use.includes(source.name) || entries.some((entry) => proxies.includes(entry))
+                  )
+                })
+                .map((group) => group.name)
+                .filter((name): name is string => typeof name === 'string')
+            : []
+          const providerOptions = structuredClone(source.providerOptions || {})
+          const header = (providerOptions.header || {}) as Record<string, string[]>
+          const customHeaders: HeaderRow[] = []
+          for (const [name, values] of Object.entries(header)) {
+            const lower = name.toLowerCase()
+            if (lower === 'user-agent' || lower === 'authorization') {
+              setValues((current) => ({
+                ...current,
+                [lower === 'user-agent' ? 'userAgent' : 'authToken']: values.join(' ')
+              }))
+            } else customHeaders.push({ name, values: values.join('\n') })
+          }
+          delete providerOptions.header
+          if (typeof providerOptions['age-secret-key'] === 'string')
             setValues((current) => ({
               ...current,
-              [lower === 'user-agent' ? 'userAgent' : 'authToken']: values.join(' ')
+              ageSecretKey: providerOptions['age-secret-key'] as string
             }))
-          } else customHeaders.push({ name, values: values.join('\n') })
-        }
-        delete providerOptions.header
-        if (typeof providerOptions['age-secret-key'] === 'string')
-          setValues((current) => ({
+          delete providerOptions['age-secret-key']
+          setProviderHeaders(customHeaders)
+          setLocalOptions((current) => ({
             ...current,
-            ageSecretKey: providerOptions['age-secret-key'] as string
+            mode: source.mode === 'extract' ? 'nodes' : 'group',
+            prefix: source.prefix,
+            providerName: source.name,
+            targetGroups: selected,
+            providerOptions
           }))
-        delete providerOptions['age-secret-key']
-        setProviderHeaders(customHeaders)
-        setLocalOptions((current) => ({
-          ...current,
-          mode: source.mode === 'extract' ? 'nodes' : 'group',
-          prefix: source.prefix,
-          providerName: source.name,
-          targetGroups: selected,
-          providerOptions
-        }))
+        }
         setOptionsLoaded(true)
       })
       .catch((error) => {
-        if (active) toast.error(String(error))
+        if (active && !isImportMode) toast.error(String(error))
       })
     return () => {
       active = false
     }
-  }, [isImportMode, source, optionsLoaded])
+  }, [asSource, isImportMode, source, optionsLoaded])
   useEffect(() => {
     if (!asSource) return
     let active = true
@@ -237,7 +245,7 @@ const EditInfoModal: React.FC<Props> = (props) => {
     try {
       const unbinding = !isImportMode && !asSource && (Boolean(source) || Boolean(item.nodeSource))
       const updatedItem = asSource
-        ? values
+        ? { ...values }
         : {
             ...values,
             override: values.override?.filter(
@@ -246,6 +254,13 @@ const EditInfoModal: React.FC<Props> = (props) => {
                 !overrideItems.find((t) => t.id === i)?.global
             )
           }
+      if (
+        isImportMode &&
+        values.type === 'remote' &&
+        values.name &&
+        values.name === autoNameRef.current
+      )
+        updatedItem.name = ''
       if (unbinding) delete updatedItem.nodeSource
       let options: LocalSubscriptionOptions | undefined
       if (asSource) {
@@ -265,7 +280,7 @@ const EditInfoModal: React.FC<Props> = (props) => {
         options = {
           ...localOptions,
           providerOptions,
-          ...(!isImportMode ? { targetGroups: localOptions.targetGroups || [] } : {})
+          ...(optionsLoaded ? { targetGroups: localOptions.targetGroups || [] } : {})
         }
       }
       if (isImportMode) {
@@ -388,7 +403,7 @@ const EditInfoModal: React.FC<Props> = (props) => {
               />
             </SettingItem>
           )}
-          {!isImportMode && optionsLoaded && (
+          {optionsLoaded && (
             <SettingItem title="关联代理组">
               <div className="flex flex-wrap gap-x-4 gap-y-1">
                 {localGroupNames.length ? (

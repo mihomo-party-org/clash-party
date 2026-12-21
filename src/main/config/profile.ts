@@ -336,6 +336,10 @@ export async function addProfileItem(
       throw error
     }
     const saved = (await getProfileItem(newItem.id)) ?? newItem
+    const localProfileId = saved.nodeSource ? saved.nodeSource.localProfileId : undefined
+    if (localProfileId && !(await getProfileConfig()).current) {
+      await changeCurrentProfile(localProfileId)
+    }
     await addProfileUpdater(saved)
     return saved
   }
@@ -752,8 +756,12 @@ export async function createProfile(
 
     const { data, headers } = result
 
-    if (headers['content-disposition'] && newItem.name === 'Remote File') {
-      newItem.name = parseFilename(headers['content-disposition'])
+    if (newItem.name === 'Remote File') {
+      const parsedName = headers['content-disposition']
+        ? parseFilename(headers['content-disposition'])
+        : 'Remote File'
+      if (parsedName !== 'Remote File') newItem.name = parsedName
+      else newItem.name = profileNameFromUrl(profileUrl) || newItem.name
     }
     if (isHttpUrl(headers['profile-web-page-url'])) {
       newItem.home = headers['profile-web-page-url']
@@ -880,13 +888,7 @@ export async function getProfileImportInfo(
   }
   let responseHeaders =
     response.status >= 200 && response.status < 300 ? normalizeAxiosHeaders(response.headers) : {}
-  const metadataHeaders = [
-    'content-disposition',
-    'profile-web-page-url',
-    'profile-update-interval',
-    'subscription-userinfo'
-  ]
-  if (!metadataHeaders.some((name) => responseHeaders[name])) {
+  if (!responseHeaders['content-disposition']) {
     try {
       const fallback = await axios.get(requestUrl, {
         httpsAgent: subscriptionAgent,
@@ -896,7 +898,9 @@ export async function getProfileImportInfo(
         responseType: 'stream',
         validateStatus: () => true
       })
-      responseHeaders = normalizeAxiosHeaders(fallback.headers)
+      if (fallback.status >= 200 && fallback.status < 300) {
+        responseHeaders = { ...responseHeaders, ...normalizeAxiosHeaders(fallback.headers) }
+      }
       const stream = fallback.data as { destroy?: () => void }
       stream?.destroy?.()
     } catch {
