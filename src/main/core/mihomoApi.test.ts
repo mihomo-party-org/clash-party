@@ -173,7 +173,9 @@ describe('stream sockets', () => {
   it('stops a stream whose WebSocket is still connecting without an uncaught error (#2371)', async () => {
     const { startMihomoTraffic, stopMihomoTraffic } = await import('./mihomoApi')
     await startMihomoTraffic()
-    const socket = h.sockets.at(-1)!
+    const socket = h.sockets.at(-1)
+    expect(socket).toBeDefined()
+    if (!socket) throw new Error('expected a WebSocket to have been created')
     expect(socket.readyState).toBe(FakeWebSocket.CONNECTING)
 
     stopMihomoTraffic()
@@ -186,7 +188,9 @@ describe('stream sockets', () => {
   it('replaces a still-connecting WebSocket on reconnect without an uncaught error', async () => {
     const { startMihomoTraffic, stopMihomoTraffic } = await import('./mihomoApi')
     await startMihomoTraffic()
-    const first = h.sockets.at(-1)!
+    const first = h.sockets.at(-1)
+    expect(first).toBeDefined()
+    if (!first) throw new Error('expected a WebSocket to have been created')
     await startMihomoTraffic()
     await new Promise((resolve) => setImmediate(resolve))
 
