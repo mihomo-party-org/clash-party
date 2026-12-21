@@ -164,18 +164,25 @@ it('keeps plain click toggling the main window by default', async () => {
   expect(mocks.MockTray.latest?.instancePopUpContextMenu).not.toHaveBeenCalled()
 })
 
-it('applies a swapTrayClick change without recreating the tray (#1907)', async () => {
+it('opens the tray menu on right-click on macOS', async () => {
   await createTray()
-  await emitTrayEvent('click', { ctrlKey: false })
-  expect(mocks.triggerMainWindow).toHaveBeenCalledTimes(1)
 
-  // The setting used to be captured once when the tray was created, so
-  // flipping it had no effect on the already registered handlers.
+  await emitTrayEvent('right-click')
+
+  expect(mocks.triggerMainWindow).not.toHaveBeenCalled()
+  expect(mocks.MockTray.latest?.instancePopUpContextMenu).toHaveBeenCalledTimes(1)
+})
+
+it('honors swapTrayClick captured when the tray is created', async () => {
+  // Toggling the setting destroys and recreates the tray, so the handlers keep
+  // using the value from creation time instead of re-reading it on every click.
   mocks.getAppConfig.mockResolvedValue(appConfig(true))
+  await createTray()
+
   await emitTrayEvent('click', { ctrlKey: false })
   expect(mocks.MockTray.latest?.instancePopUpContextMenu).toHaveBeenCalledTimes(1)
+  expect(mocks.triggerMainWindow).not.toHaveBeenCalled()
 
-  mocks.triggerMainWindow.mockClear()
   await emitTrayEvent('right-click')
   expect(mocks.triggerMainWindow).toHaveBeenCalledTimes(1)
 })
