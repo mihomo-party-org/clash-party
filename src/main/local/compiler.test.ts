@@ -305,4 +305,78 @@ describe('compileLocalConfig', () => {
     const result = compileLocalConfig(draft)
     expect(result.errors.some((e) => e.includes('名称重复'))).toBe(true)
   })
+
+  it('allows referencing GLOBAL but still rejects naming an outbound GLOBAL', () => {
+    const allowed = compileLocalConfig(
+      draftWith({
+        modules: {
+          'proxy-groups': '- name: PROXY\n  type: select\n  proxies: [GLOBAL, DIRECT]\n',
+          rules: '- MATCH,GLOBAL\n'
+        }
+      })
+    )
+    expect(allowed.errors).toEqual([])
+
+    const named = compileLocalConfig(
+      draftWith({
+        modules: {
+          proxies: '- name: GLOBAL\n  type: http\n  server: 127.0.0.1\n  port: 8080\n',
+          'proxy-groups': '- name: GLOBAL\n  type: select\n  proxies: [DIRECT]\n'
+        }
+      })
+    )
+    expect(named.errors.filter((e) => e.includes('内置名称'))).toHaveLength(2)
+  })
+
+  it('does not statically reject empty proxy groups', () => {
+    const result = compileLocalConfig(
+      draftWith({
+        modules: {
+          'proxy-groups': '- name: EMPTY\n  type: select\n',
+          rules: '- MATCH,EMPTY\n'
+        }
+      })
+    )
+    expect(result.errors).toEqual([])
+  })
+
+  it('accepts rule sets injected by external overrides without polluting local references', () => {
+    const draft = draftWith({
+      modules: {
+        'rule-providers': 'Local: {type: inline, behavior: domain, payload: [example.test]}\n',
+        rules: '- RULE-SET,Local,PROXY\n- RULE-SET,External,PROXY\n- MATCH,PROXY\n',
+        tun: 'enable: true\nroute-address-set: [Local, External]\nroute-exclude-address-set: [External]\n'
+      }
+    })
+    const result = compileLocalConfig(draft, { externalRuleProviders: new Set(['External']) })
+    expect(result.errors).toEqual([])
+    expect(result.references.ruleProviders).toEqual(['Local'])
+  })
+
+  it('defers unknown rule sets when an override cannot be inspected statically', () => {
+    const result = compileLocalConfig(
+      draftWith({
+        modules: {
+          rules: '- RULE-SET,Injected,PROXY\n- MATCH,PROXY\n',
+          tun: 'route-address-set: [Injected]\n'
+        }
+      }),
+      { allowUnknownRuleProviders: true }
+    )
+    expect(result.errors).toEqual([])
+    expect(result.references.ruleProviders).toEqual([])
+  })
+
+  it('still rejects unknown rule sets without compile options', () => {
+    const result = compileLocalConfig(
+      draftWith({
+        modules: {
+          rules: '- RULE-SET,Missing,PROXY\n- MATCH,PROXY\n',
+          tun: 'route-address-set: [MissingSet]\n'
+        }
+      })
+    )
+    expect(result.errors).toContain('规则: 未定义规则集合 Missing')
+    expect(result.errors).toContain('TUN.route-address-set: 未定义规则集合 MissingSet')
+  })
 })

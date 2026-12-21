@@ -14,7 +14,15 @@ export function isObject(value: unknown): value is LocalObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-export function compileLocalConfig(draft: LocalDraft): LocalPreview {
+export interface LocalCompileOptions {
+  externalRuleProviders?: ReadonlySet<string>
+  allowUnknownRuleProviders?: boolean
+}
+
+export function compileLocalConfig(
+  draft: LocalDraft,
+  options: LocalCompileOptions = {}
+): LocalPreview {
   const errors: string[] = []
   const config: LocalObject = cloneLocal(draft.preserved || {})
   for (const key of Object.keys(LOCAL_MODULES)) {
@@ -150,7 +158,7 @@ export function compileLocalConfig(draft: LocalDraft): LocalPreview {
     })
   }
   function outbound(value: unknown, location: string, owner?: string): void {
-    if (typeof value !== 'string' || !outbounds.has(value))
+    if (typeof value !== 'string' || (value !== 'GLOBAL' && !outbounds.has(value)))
       errors.push(`${location}: 未定义出站 ${String(value)}`)
     else if (owner && graph.has(value)) graph.get(owner)?.push(value)
   }
@@ -189,15 +197,6 @@ export function compileLocalConfig(draft: LocalDraft): LocalPreview {
       if (typeof name !== 'string' || !Object.hasOwn(providers, name))
         errors.push(`策略组 ${owner}: 未定义代理集合 ${String(name)}`)
     })
-    if (
-      !group['include-all'] &&
-      !group['include-all-proxies'] &&
-      !group['include-all-providers'] &&
-      !(Array.isArray(group.proxies) && group.proxies.length) &&
-      !(Array.isArray(group.use) && group.use.length)
-    ) {
-      errors.push(`策略组 ${owner}: 至少添加一个节点、策略组或代理集合`)
-    }
   }
   for (const [kind, entries] of [
     ['代理集合', providers],
@@ -240,6 +239,9 @@ export function compileLocalConfig(draft: LocalDraft): LocalPreview {
   }
   const subRules = config['sub-rules'] as Record<string, unknown>
   const subGraph = new Map<string, string[]>(Object.keys(subRules).map((name) => [name, []]))
+  const hasRuleProvider = (name: unknown): boolean =>
+    typeof name === 'string' &&
+    (Object.hasOwn(ruleProviders, name) || Boolean(options.externalRuleProviders?.has(name)))
   function rules(value: unknown, location: string, owner?: string): void {
     names(value, location, (rule) => {
       if (typeof rule !== 'string') {
@@ -249,7 +251,8 @@ export function compileLocalConfig(draft: LocalDraft): LocalPreview {
       const parts = ruleParts(rule)
       const type = parts[0]
       for (const name of ruleSetNames(rule)) {
-        if (!Object.hasOwn(ruleProviders, name)) errors.push(`${location}: 未定义规则集合 ${name}`)
+        if (!options.allowUnknownRuleProviders && !hasRuleProvider(name))
+          errors.push(`${location}: 未定义规则集合 ${name}`)
       }
       if (type === 'SUB-RULE') {
         const target = parts[2]
@@ -284,7 +287,7 @@ export function compileLocalConfig(draft: LocalDraft): LocalPreview {
   cycles(subGraph, '子规则')
   for (const key of ['route-address-set', 'route-exclude-address-set']) {
     names((config.tun as LocalObject)[key], `TUN.${key}`, (name) => {
-      if (typeof name !== 'string' || !Object.hasOwn(ruleProviders, name))
+      if (!options.allowUnknownRuleProviders && !hasRuleProvider(name))
         errors.push(`TUN.${key}: 未定义规则集合 ${String(name)}`)
     })
   }

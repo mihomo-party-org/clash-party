@@ -23,6 +23,7 @@ import {
   activeLocalProfileId,
   getLocalState,
   commitLocalState,
+  resolveLocalCompileOptions,
   withLocalConfigWrite,
   withLocalProfileScope
 } from './store'
@@ -69,7 +70,9 @@ async function withTargetLocalProfile<T>(
 }
 
 export async function previewLocalConfig(id?: string): Promise<LocalPreview> {
-  return compileLocalConfig(await resolveLocalDraft(await getLocalConfig(id)))
+  const profileId = id ?? (await activeLocalProfileId())
+  const draft = await resolveLocalDraft(await getLocalConfig(id))
+  return compileLocalConfig(draft, await resolveLocalCompileOptions(profileId))
 }
 export async function getLocalConfig(id?: string): Promise<LocalDraft> {
   return withTargetLocalProfile(id, getLocalState)
@@ -88,7 +91,10 @@ export async function exportLocalConfig(id?: string): Promise<LocalPreview & { p
 }
 export async function getLocalRulesEditor(): Promise<LocalRuleEditor> {
   const draft = await getLocalState()
-  const preview = compileLocalConfig(await resolveLocalDraft(draft))
+  const preview = compileLocalConfig(
+    await resolveLocalDraft(draft),
+    await resolveLocalCompileOptions()
+  )
   const subRules = parse(draft.modules['sub-rules'])
   return {
     rules: readLocalRules(draft),

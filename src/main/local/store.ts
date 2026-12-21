@@ -17,7 +17,7 @@ import {
   type LocalObject,
   type LocalPreview
 } from '../../shared/local-config'
-import { compileLocalConfig, isObject } from './compiler'
+import { compileLocalConfig, isObject, type LocalCompileOptions } from './compiler'
 import { resolveLocalDraft } from './subscriptions'
 import { cleanupLocalDraft, removedLocalResources } from './references'
 
@@ -42,6 +42,74 @@ export async function activeLocalProfileId(): Promise<string> {
 export async function withLocalConfigWrite<T>(run: () => Promise<T>): Promise<T> {
   const profileId = await activeLocalProfileId()
   return localWriteQueue.run(() => withLocalProfileScope(profileId, run))
+}
+
+export async function resolveLocalCompileOptions(profileId?: string): Promise<LocalCompileOptions> {
+  const id = profileId ?? (await activeLocalProfileId())
+  const [{ getProfileItem }, { getOverrideConfig, getOverrideItem, getOverride }] =
+    await Promise.all([import('../config/profile'), import('../config/override')])
+  let profile: IProfileItem | undefined
+  let overrideItems: IOverrideItem[] = []
+  try {
+    profile = await getProfileItem(id)
+    overrideItems = (await getOverrideConfig()).items ?? []
+  } catch {
+    // 无法读取 override 配置时不做静态拦截，交给 mihomo -t 最终裁决
+    return { allowUnknownRuleProviders: true }
+  }
+  const overrideIds = [
+    ...new Set([
+      ...overrideItems.filter((item) => item.global).map((item) => item.id),
+      ...(profile?.override ?? [])
+    ])
+  ]
+  if (overrideIds.length === 0) return {}
+
+  const externalRuleProviders = new Set<string>()
+  let allowUnknownRuleProviders = false
+  const { decryptAgeContent } = await import('../utils/age')
+  for (const overrideId of overrideIds) {
+    try {
+      const item = await getOverrideItem(overrideId)
+      if (!item) continue
+      if (item.ext !== 'yaml') {
+        // 不执行 JS 脚本，避免副作用和日志写入；未知规则集由核心校验裁决
+        allowUnknownRuleProviders = true
+        break
+      }
+      const content = await getOverride(overrideId, 'yaml')
+      const decrypted = await decryptAgeContent(
+        content,
+        profile?.ageSecretKey,
+        `override "${overrideId}"`
+      )
+      if (!decrypted.trim()) continue
+      const parsed = await parseLocalYaml(decrypted)
+      if (parsed === null || parsed === undefined) continue
+      if (!isObject(parsed)) {
+        allowUnknownRuleProviders = true
+        break
+      }
+      for (const [key, value] of Object.entries(parsed)) {
+        const withoutBang = key.endsWith('!') ? key.slice(0, -1) : key
+        const targetKey =
+          withoutBang.startsWith('<') && withoutBang.endsWith('>')
+            ? withoutBang.slice(1, -1)
+            : withoutBang
+        if (targetKey !== 'rule-providers') continue
+        if (!isObject(value)) {
+          allowUnknownRuleProviders = true
+          break
+        }
+        for (const name of Object.keys(value)) externalRuleProviders.add(name)
+      }
+      if (allowUnknownRuleProviders) break
+    } catch {
+      allowUnknownRuleProviders = true
+      break
+    }
+  }
+  return { externalRuleProviders, allowUnknownRuleProviders }
 }
 
 function draftFromProfileConfig(value: unknown): LocalDraft {
@@ -85,15 +153,16 @@ export async function getLocalState(): Promise<LocalDraft> {
 
 export async function commitLocalState(state: LocalDraft, next: LocalDraft): Promise<LocalPreview> {
   const before = compileLocalConfig(state)
+  const profileId = await activeLocalProfileId()
+  const compileOptions = await resolveLocalCompileOptions(profileId)
   const after = await resolveLocalDraft(next)
-  const compiled = compileLocalConfig(after)
+  const compiled = compileLocalConfig(after, compileOptions)
   const removed = removedLocalResources(before, compiled, state, after)
   const result = Object.values(removed).some((names) => names.size)
-    ? compileLocalConfig(cleanupLocalDraft(after, removed))
+    ? compileLocalConfig(cleanupLocalDraft(after, removed), compileOptions)
     : compiled
   if (result.errors.length) return result
 
-  const profileId = await activeLocalProfileId()
   const file = profilePath(profileId)
   const previous = existsSync(file) ? await readFile(file, 'utf8') : undefined
   if (previous !== undefined) {

@@ -24,6 +24,8 @@ const state = vi.hoisted(() => ({
   current: 'a',
   items: [] as IProfileItem[],
   subscription: [] as Record<string, unknown>[],
+  overrideItems: [] as IOverrideItem[],
+  overrideContents: {} as Record<string, string>,
   check: vi.fn(),
   reload: vi.fn()
 }))
@@ -43,6 +45,11 @@ vi.mock('../config/profile', () => ({
   },
   validateProfileCandidate: state.check
 }))
+vi.mock('../config/override', () => ({
+  getOverrideConfig: async () => ({ items: state.overrideItems }),
+  getOverrideItem: async (id: string) => state.overrideItems.find((item) => item.id === id),
+  getOverride: async (id: string, ext: string) => state.overrideContents[`${id}:${ext}`] ?? ''
+}))
 vi.mock('../config/app', () => ({ getAppConfig: async () => ({ core: 'mihomo' }) }))
 vi.mock('../core/mihomoApi', () => ({ mihomoHotReloadConfig: state.reload }))
 
@@ -53,6 +60,8 @@ beforeEach(async () => {
     { id: 'a', type: 'local', name: 'A' },
     { id: 'b', type: 'local', name: 'B' }
   ]
+  state.overrideItems = []
+  state.overrideContents = {}
   state.root = await mkdtemp(path.join(tmpdir(), 'mcp-local-scope-'))
   await mkdir(path.join(state.root, 'profiles'))
   for (const [id, port] of [
@@ -181,6 +190,68 @@ describe('local edit profile scope and validation', () => {
       rules: ['DOMAIN,example.test,DIRECT', 'MATCH,DIRECT']
     })
     expect(state.check).toHaveBeenCalledWith(state.items[0], yaml, expect.anything())
+  })
+
+  it('accepts rule sets injected by a YAML override', async () => {
+    state.overrideItems = [
+      { id: 'yaml-ov', type: 'local', ext: 'yaml', name: 'YAML', updated: 0, global: true }
+    ]
+    state.overrideContents['yaml-ov:yaml'] =
+      'rule-providers:\n  External:\n    type: inline\n    behavior: domain\n    payload:\n      - example.test\n'
+    const local = await getLocalState()
+    const next = structuredClone(local)
+    next.modules.rules = '- RULE-SET,External,PROXY\n- MATCH,PROXY\n'
+
+    const output = await withLocalProfileScope('a', () => commitLocalState(local, next))
+
+    expect(output.errors).toEqual([])
+    expect(state.check).toHaveBeenCalledOnce()
+    const written = parse(await readFile(path.join(state.root, 'profiles/a.yaml'), 'utf8'))
+    expect(written.rules).toEqual(['RULE-SET,External,PROXY', 'MATCH,PROXY'])
+  })
+
+  it('accepts rule sets injected by a YAML override using an override key', async () => {
+    state.overrideItems = [
+      { id: 'yaml-key-ov', type: 'local', ext: 'yaml', name: 'YAML key', updated: 0, global: true }
+    ]
+    state.overrideContents['yaml-key-ov:yaml'] =
+      'rule-providers!:\n  External:\n    type: inline\n    behavior: domain\n    payload:\n      - example.test\n'
+    const local = await getLocalState()
+    const next = structuredClone(local)
+    next.modules.rules = '- RULE-SET,External,PROXY\n- MATCH,PROXY\n'
+
+    const output = await withLocalProfileScope('a', () => commitLocalState(local, next))
+
+    expect(output.errors).toEqual([])
+    expect(state.check).toHaveBeenCalledOnce()
+  })
+
+  it('defers unknown rule sets to core validation when a JS override is mounted', async () => {
+    state.items[0].override = ['js-ov']
+    state.overrideItems = [
+      { id: 'js-ov', type: 'local', ext: 'js', name: 'JS', updated: 0, global: false }
+    ]
+    state.check.mockRejectedValueOnce(new Error('core rejected'))
+    const local = await getLocalState()
+    const next = structuredClone(local)
+    next.modules.rules = '- RULE-SET,FromJs,PROXY\n- MATCH,PROXY\n'
+
+    const output = await commitLocalState(local, next)
+
+    expect(output.errors).toEqual(['Error: core rejected'])
+    expect(state.check).toHaveBeenCalledOnce()
+    expect(output.errors.some((error) => error.includes('未定义规则集合'))).toBe(false)
+  })
+
+  it('still rejects unknown rule sets statically when no override injects them', async () => {
+    const local = await getLocalState()
+    const next = structuredClone(local)
+    next.modules.rules = '- RULE-SET,Missing,PROXY\n- MATCH,PROXY\n'
+
+    const output = await commitLocalState(local, next)
+
+    expect(output.errors.some((error) => error.includes('未定义规则集合 Missing'))).toBe(true)
+    expect(state.check).not.toHaveBeenCalled()
   })
 
   it('restores the exact original YAML if the runtime rejects an edit', async () => {
