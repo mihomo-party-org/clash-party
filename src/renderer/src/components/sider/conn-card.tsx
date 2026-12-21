@@ -184,6 +184,15 @@ const ConnCard: React.FC<Props> = (props) => {
     }
   }, [showTraffic])
 
+  // "Auto" text color follows the system appearance, so redraw when it changes (#2196)
+  const [menuBarAppearance, setMenuBarAppearance] = useState(0)
+  useEffect(() => {
+    if (platform !== 'darwin') return
+    return window.electron.ipcRenderer.on('menuBarAppearanceChanged', () =>
+      setMenuBarAppearance((n) => n + 1)
+    )
+  }, [])
+
   // 网速图标是渲染进程把图标和文字合成一张图交给主进程显示的，主进程无法再往上叠状态色，
   // 所以系统代理/虚拟网卡的颜色必须在这里一起画进去，否则打开网速显示后颜色就失效（#1143）。
   useEffect(() => {
@@ -221,7 +230,8 @@ const ConnCard: React.FC<Props> = (props) => {
     tunEnabled,
     disableTrayIconColor,
     trayTrafficTextColor,
-    trayTrafficFontSize
+    trayTrafficFontSize,
+    menuBarAppearance
   ])
 
   if (iconOnly) {

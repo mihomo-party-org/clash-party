@@ -539,6 +539,7 @@
   "sniffer.skipSrcAddress.placeholder": "例：192.168.1.1/24",
   "sniffer.saveOnly": "僅保存",
   "sysproxy.title": "系統代理",
+  "sysproxy.error.noProxyPort": "沒有可用的代理埠，請在內核設置中開啟混合埠或 Http 埠",
   "sysproxy.host.title": "代理主機",
   "sysproxy.host.placeholder": "默認 127.0.0.1 若無特殊需求請勿修改",
   "sysproxy.mode.title": "代理模式",

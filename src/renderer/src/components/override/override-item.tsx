@@ -16,6 +16,7 @@ import React, { Key, useMemo, useState } from 'react'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { openFile, mihomoHotReloadConfig } from '@renderer/utils/ipc'
+import { useProfileConfig } from '@renderer/hooks/use-profile-config'
 import { useTranslation } from 'react-i18next'
 import ExecLogModal from './exec-log-modal'
 import EditInfoModal from './edit-info-modal'
@@ -46,6 +47,10 @@ const OverrideItem: React.FC<Props> = (props) => {
   const [openInfoEditor, setOpenInfoEditor] = useState(false)
   const [openFileEditor, setOpenFileEditor] = useState(false)
   const [openLog, setOpenLog] = useState(false)
+  const { profileConfig } = useProfileConfig()
+  const currentProfile = profileConfig?.items?.find((i) => i.id === profileConfig.current)
+  // Same set the config factory uses: global overrides plus the current profile's own list
+  const inUse = Boolean(info.global) || Boolean(currentProfile?.override?.includes(info.id))
   const {
     attributes,
     listeners,
@@ -163,6 +168,7 @@ const OverrideItem: React.FC<Props> = (props) => {
         <EditFileModal
           id={info.id}
           language={info.ext === 'yaml' ? 'yaml' : 'javascript'}
+          inUse={inUse}
           onClose={() => setOpenFileEditor(false)}
         />
       )}

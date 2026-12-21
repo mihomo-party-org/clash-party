@@ -12,7 +12,7 @@ import {
   patchAppConfig,
   patchControledMihomoConfig
 } from '../config'
-import { DEFAULT_DELAY_TEST_CONCURRENCY, DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
+import { DEFAULT_DELAY_TEST_CONCURRENCY } from '../../shared/appConfig'
 import icoIcon from '../../../resources/icon.ico?asset'
 import icoIconBlue from '../../../resources/icon_blue.ico?asset'
 import icoIconRed from '../../../resources/icon_red.ico?asset'
@@ -42,6 +42,7 @@ import {
   restartAsAdmin
 } from '../core/manager'
 import { trayLogger } from '../utils/logger'
+import { localProxyPorts } from '../utils/localProxyPorts'
 import { writeClipboardText } from '../utils/clipboard'
 import { mapWithConcurrency } from '../utils/concurrency'
 import { floatingWindow, triggerFloatingWindow } from './floatingWindow'
@@ -548,10 +549,12 @@ async function updateTrayMenu(): Promise<void> {
 export async function copyEnv(
   type: 'bash' | 'cmd' | 'powershell' | 'fish' | 'nushell'
 ): Promise<void> {
-  const { 'mixed-port': mixedPort = DEFAULT_MIHOMO_PORTS.mixed } = await getControledMihomoConfig()
+  const { http, socks } = localProxyPorts(await getControledMihomoConfig())
   const { sysProxy } = await getAppConfig()
-  const { host } = sysProxy
-  const proxyUrl = `http://${host || '127.0.0.1'}:${mixedPort}`
+  const proxyHost = sysProxy.host || '127.0.0.1'
+  // without the mixed port use the HTTP port, or the SOCKS port if that is the only one (#1572)
+  const proxyUrl =
+    !http && socks ? `socks5://${proxyHost}:${socks}` : `http://${proxyHost}:${http ?? 0}`
 
   let text: string
   switch (type) {

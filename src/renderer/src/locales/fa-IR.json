@@ -495,6 +495,7 @@
   "sniffer.skipSrcAddress.placeholder": "مثال: 192.168.1.1/24",
   "sniffer.saveOnly": "فقط ذخیره",
   "sysproxy.title": "پراکسی سیستم",
+  "sysproxy.error.noProxyPort": "هیچ پورت پراکسی فعال نیست. پورت ترکیبی یا پورت Http را در تنظیمات هسته فعال کنید.",
   "sysproxy.host.title": "میزبان پراکسی",
   "sysproxy.host.placeholder": "پیش‌فرض 127.0.0.1، در صورت عدم نیاز تغییر ندهید",
   "sysproxy.mode.title": "حالت پراکسی",

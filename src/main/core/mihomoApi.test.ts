@@ -1,8 +1,9 @@
+import { EventEmitter } from 'events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setProcessCoreLogAttached, subscribeCoreApiLogs } from './coreLog'
 import type { ControllerEndpoint } from './controller'
 
-class FakeWebSocket {
+class FakeWebSocket extends EventEmitter {
   static readonly CONNECTING = 0
   static readonly OPEN = 1
   static readonly CLOSING = 2
@@ -19,6 +20,7 @@ class FakeWebSocket {
   terminatedCount = 0
 
   constructor(url: string, options?: Record<string, unknown>) {
+    super()
     this.url = url
     this.options = options
     h.sockets.push(this)
@@ -41,16 +43,24 @@ class FakeWebSocket {
 
   terminate(): void {
     this.terminatedCount++
+    const wasConnecting = this.readyState === FakeWebSocket.CONNECTING
     this.readyState = FakeWebSocket.CLOSED
-  }
-
-  removeAllListeners(): void {
-    // match ws API used by disposeStreamSocket
+    if (!wasConnecting) return
+    // Like ws: aborting the handshake emits 'error' on the next tick. With no 'error'
+    // listener, Node throws it as an uncaught exception in the main process.
+    process.nextTick(() => {
+      if (this.listenerCount('error') === 0) {
+        h.uncaughtSocketErrors++
+        return
+      }
+      this.emit('error', new Error('WebSocket was closed before the connection was established'))
+    })
   }
 }
 
 const h = vi.hoisted(() => ({
   sockets: [] as FakeWebSocket[],
+  uncaughtSocketErrors: 0,
   rendererLogs: [] as IMihomoLogInfo[],
   fallbackWrites: [] as string[],
   fallbackStreamCreations: 0,
@@ -137,6 +147,7 @@ vi.mock('./manager', () => ({
 
 beforeEach(() => {
   h.sockets.length = 0
+  h.uncaughtSocketErrors = 0
   h.rendererLogs.length = 0
   h.fallbackWrites.length = 0
   h.fallbackStreamCreations = 0
@@ -156,6 +167,34 @@ afterEach(async () => {
   const { stopMihomoLogs } = await import('./mihomoApi')
   stopMihomoLogs()
   setProcessCoreLogAttached(false)
+})
+
+describe('stream sockets', () => {
+  it('stops a stream whose WebSocket is still connecting without an uncaught error (#2371)', async () => {
+    const { startMihomoTraffic, stopMihomoTraffic } = await import('./mihomoApi')
+    await startMihomoTraffic()
+    const socket = h.sockets.at(-1)!
+    expect(socket.readyState).toBe(FakeWebSocket.CONNECTING)
+
+    stopMihomoTraffic()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(socket.terminatedCount).toBe(1)
+    expect(h.uncaughtSocketErrors).toBe(0)
+  })
+
+  it('replaces a still-connecting WebSocket on reconnect without an uncaught error', async () => {
+    const { startMihomoTraffic, stopMihomoTraffic } = await import('./mihomoApi')
+    await startMihomoTraffic()
+    const first = h.sockets.at(-1)!
+    await startMihomoTraffic()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(first.terminatedCount).toBe(1)
+    expect(h.sockets.at(-1)).not.toBe(first)
+    expect(h.uncaughtSocketErrors).toBe(0)
+    stopMihomoTraffic()
+  })
 })
 
 describe('mihomoLogs observer subscription and renderer filtering', () => {

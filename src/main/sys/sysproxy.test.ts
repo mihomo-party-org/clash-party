@@ -8,7 +8,8 @@ const h = vi.hoisted(() => ({
   execFile: vi.fn(),
   exec: vi.fn(),
   startPacServer: vi.fn(async () => {}),
-  stopPacServer: vi.fn(async () => {})
+  stopPacServer: vi.fn(async () => {}),
+  mihomo: {} as Record<string, unknown>
 }))
 
 vi.mock('sysproxy-rs', () => ({
@@ -20,6 +21,7 @@ vi.mock('sysproxy-rs', () => ({
   }
 }))
 vi.mock('electron', () => ({ net: { isOnline: () => true } }))
+vi.mock('i18next', () => ({ default: { t: (key: string) => key } }))
 vi.mock('child_process', () => ({ exec: h.exec, execFile: h.execFile }))
 vi.mock('axios', () => ({
   default: {
@@ -35,7 +37,7 @@ vi.mock('axios', () => ({
 }))
 vi.mock('../config', () => ({
   getAppConfig: async () => ({ sysProxy: h.sysProxy }),
-  getControledMihomoConfig: async () => ({ 'mixed-port': 7891 })
+  getControledMihomoConfig: async () => h.mihomo
 }))
 vi.mock('../resolve/server', () => ({
   pacPort: 10000,
@@ -61,6 +63,7 @@ beforeEach(() => {
   h.helperGetError = null
   h.helperPostError = null
   h.sysProxy = { enable: true, mode: 'auto', bypass: ['localhost', '127.*'] }
+  h.mihomo = { 'mixed-port': 7891 }
 })
 
 afterEach(() => {
@@ -187,5 +190,46 @@ describe('switchPacSysProxyToManual', () => {
       'manual false :0 ',
       'auto true http://127.0.0.1:10000/pac'
     ])
+  })
+})
+
+describe('system proxy with the mixed port turned off (#1572)', () => {
+  beforeEach(() => {
+    h.sysProxy = { enable: true, mode: 'manual', bypass: [] }
+    h.mihomo = { 'mixed-port': 0, 'socks-port': 7893, port: 7892 }
+  })
+
+  it('points the manual system proxy at the HTTP port instead of port 0', async () => {
+    const { triggerSysProxy } = await load('win32')
+
+    await triggerSysProxy(true)
+
+    expect(h.calls.at(-1)).toBe('manual true 127.0.0.1:7892 ')
+  })
+
+  it('sends the HTTP port to the helper on macOS', async () => {
+    const { triggerSysProxy } = await load('darwin')
+
+    await triggerSysProxy(true)
+
+    expect(h.calls.find((c) => c.includes('/global'))).toContain('"port":"7892"')
+  })
+
+  it('refuses instead of setting port 0 when no HTTP port is enabled', async () => {
+    h.mihomo = { 'mixed-port': 0, 'socks-port': 7893, port: 0 }
+    const { triggerSysProxy } = await load('win32')
+
+    await expect(triggerSysProxy(true)).rejects.toThrow('sysproxy.error.noProxyPort')
+    expect(h.calls.some((c) => c.startsWith('manual true'))).toBe(false)
+  })
+
+  it('still allows PAC mode with only the SOCKS port', async () => {
+    h.sysProxy = { enable: true, mode: 'auto', bypass: [] }
+    h.mihomo = { 'mixed-port': 0, 'socks-port': 7893, port: 0 }
+    const { triggerSysProxy } = await load('win32')
+
+    await triggerSysProxy(true)
+
+    expect(h.calls.at(-1)).toBe('auto true http://127.0.0.1:10000/pac')
   })
 })
