@@ -275,7 +275,7 @@ const GeneralConfig: React.FC = () => {
             aria-label={t('settings.language')}
             onSelectionChange={async (v) => {
               const newLang = Array.from(v)[0] as
-                'zh-CN' | 'zh-TW' | 'en-US' | 'ru-RU' | 'fa-IR' | 'ar-SA'
+                'zh-CN' | 'zh-TW' | 'en-US' | 'ru-RU' | 'fa-IR' | 'ar-SA' | 'pt-BR'
               await patchAppConfig({ language: newLang })
               i18n.changeLanguage(newLang)
             }}
@@ -286,6 +286,7 @@ const GeneralConfig: React.FC = () => {
             <SelectItem key="ru-RU">Русский</SelectItem>
             <SelectItem key="fa-IR">فارسی</SelectItem>
             <SelectItem key="ar-SA">العربية</SelectItem>
+            <SelectItem key="pt-BR">Português (Brasil)</SelectItem>
           </Select>
         </SettingItem>
         <SettingItem title={t('settings.autoStart')} divider>
