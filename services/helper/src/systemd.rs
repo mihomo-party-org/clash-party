@@ -3,10 +3,12 @@ use crate::paths::{
     stage_verified_core_binary, stage_verified_elf_file, verify_trusted_binary, TempPathGuard,
     UserAccount, BLESSED_HELPER_NAME, BLESSED_STATE_DIR,
 };
-use crate::protocol::is_allowed_helper_core;
+use crate::protocol::{is_allowed_helper_core, ALLOWED_HELPER_CORES};
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,6 +18,9 @@ pub const SOCKET_UNIT_NAME: &str = "clash-party-helper.socket";
 pub const SERVICE_UNIT_NAME: &str = "clash-party-helper.service";
 pub const HELPER_RUNTIME_DIR: &str = "/run/clash-party";
 pub const HELPER_SOCKET_PATH: &str = "/run/clash-party/helper.sock";
+
+const SELINUX_ENFORCE_PATH: &str = "/sys/fs/selinux/enforce";
+const SELINUX_BIN_TYPE: &str = "bin_t";
 
 static UNIT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -196,6 +201,100 @@ fn atomic_write_unit_file(target_path: &Path, content: &str) -> Result<(), Strin
     Ok(())
 }
 
+fn selinux_enforcing() -> Option<bool> {
+    let raw = fs::read_to_string(SELINUX_ENFORCE_PATH).ok()?;
+    match raw.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn replace_selinux_type(context: &str, new_type: &str) -> Option<String> {
+    let mut parts: Vec<&str> = context
+        .trim_end_matches(|c: char| c == '\0' || c.is_whitespace())
+        .split(':')
+        .collect();
+    if parts.len() < 3 || parts[..3].iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    parts[2] = new_type;
+    Some(parts.join(":"))
+}
+
+fn ensure_selinux_bin_type(path: &Path) -> Result<(), String> {
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| format!("path contains NUL: {:?}", path))?;
+    let mut buf = [0u8; 512];
+    let len = unsafe {
+        libc::lgetxattr(
+            c_path.as_ptr(),
+            c"security.selinux".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if len < 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(());
+        }
+        return Err(format!("lgetxattr {:?}: {err}", path));
+    }
+    let raw = String::from_utf8_lossy(&buf[..len as usize]);
+    let context = raw.trim_end_matches(|c: char| c == '\0' || c.is_whitespace());
+    let next = replace_selinux_type(context, SELINUX_BIN_TYPE)
+        .ok_or_else(|| format!("invalid SELinux context for {:?}: {:?}", path, context))?;
+    if context == next {
+        return Ok(());
+    }
+    let c_next =
+        CString::new(next).map_err(|_| format!("SELinux context contains NUL for {:?}", path))?;
+    let result = unsafe {
+        libc::lsetxattr(
+            c_path.as_ptr(),
+            c"security.selinux".as_ptr(),
+            c_next.as_ptr().cast(),
+            c_next.as_bytes_with_nul().len(),
+            0,
+        )
+    };
+    if result < 0 {
+        return Err(format!(
+            "lsetxattr {:?}: {}",
+            path,
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_blessed_selinux_context() -> Result<(), String> {
+    let Some(enforcing) = selinux_enforcing() else {
+        return Ok(());
+    };
+    let state_dir = Path::new(BLESSED_STATE_DIR);
+    if !state_dir.exists() {
+        return Ok(());
+    }
+
+    let apply = |path: &Path| -> Result<(), String> {
+        match ensure_selinux_bin_type(path) {
+            Ok(()) => Ok(()),
+            Err(error) if enforcing => Err(error),
+            Err(_) => Ok(()),
+        }
+    };
+    apply(state_dir)?;
+    apply(&state_dir.join(BLESSED_HELPER_NAME))?;
+    let cores_dir = state_dir.join("cores");
+    apply(&cores_dir)?;
+    for core in ALLOWED_HELPER_CORES {
+        apply(&cores_dir.join(core))?;
+    }
+    Ok(())
+}
+
 fn run_systemctl_checked(args: &[&str]) -> Result<(), String> {
     let out = Command::new("systemctl")
         .args(args)
@@ -252,6 +351,9 @@ fn write_and_activate_units(account: &UserAccount, verified_exe: &Path) -> Resul
     run_systemctl_checked(&["enable", SOCKET_UNIT_NAME])?;
     let _ = Command::new("systemctl")
         .args(["stop", SERVICE_UNIT_NAME])
+        .status();
+    let _ = Command::new("systemctl")
+        .args(["reset-failed", SOCKET_UNIT_NAME, SERVICE_UNIT_NAME])
         .status();
     run_systemctl_checked(&["restart", SOCKET_UNIT_NAME])?;
     Ok(())
@@ -319,6 +421,7 @@ pub fn run_install(args: &[String]) -> Result<(), String> {
     if let Some((core_name, core_path)) = core_to_stage {
         stage_verified_core_binary(core_path, core_name, BLESSED_STATE_DIR, account.uid, 0)?;
     }
+    ensure_blessed_selinux_context()?;
     write_and_activate_units(&account, &target_helper_exe)
 }
 
@@ -331,7 +434,9 @@ pub fn run_authorize_core(args: &[String]) -> Result<(), String> {
     let owner_uid = resolve_invoker_owner_uid()?;
     let service_path = Path::new(SYSTEMD_UNIT_DIR).join(SERVICE_UNIT_NAME);
     check_existing_unit_owner(&service_path, owner_uid)?;
-    stage_verified_core_binary(core_path, core_name, BLESSED_STATE_DIR, owner_uid, 0).map(|_| ())
+    stage_verified_core_binary(core_path, core_name, BLESSED_STATE_DIR, owner_uid, 0)?;
+    ensure_blessed_selinux_context()?;
+    Ok(())
 }
 
 pub fn run_refresh_unit(args: &[String]) -> Result<(), String> {
@@ -442,5 +547,26 @@ mod tests {
         );
         assert!(parse_core_arg_pair("evil", "/tmp/x").is_err());
         assert!(parse_core_arg_pair("mihomo", "  ").is_err());
+    }
+
+    #[test]
+    fn selinux_context_replacement() {
+        assert_eq!(
+            replace_selinux_type("unconfined_u:object_r:var_lib_t:s0\0", SELINUX_BIN_TYPE),
+            Some("unconfined_u:object_r:bin_t:s0".to_string())
+        );
+        assert_eq!(
+            replace_selinux_type(
+                "system_u:object_r:var_lib_t:s0-s0:c0.c1023",
+                SELINUX_BIN_TYPE
+            ),
+            Some("system_u:object_r:bin_t:s0-s0:c0.c1023".to_string())
+        );
+        assert_eq!(
+            replace_selinux_type("u:r:var_lib_t", SELINUX_BIN_TYPE),
+            Some("u:r:bin_t".to_string())
+        );
+        assert_eq!(replace_selinux_type("bin_t", SELINUX_BIN_TYPE), None);
+        assert_eq!(replace_selinux_type("u:r::s0", SELINUX_BIN_TYPE), None);
     }
 }
