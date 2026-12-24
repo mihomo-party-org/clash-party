@@ -4,6 +4,19 @@ import { fillPacPorts, localProxyPorts } from './localProxyPorts'
 const defaultPac = 'return "PROXY 127.0.0.1:%mixed-port%; SOCKS5 127.0.0.1:%mixed-port%; DIRECT;";'
 
 describe('local proxy ports (#1572)', () => {
+  it('uses DIRECT for disabled local proxies while preserving custom proxies', () => {
+    const ports = localProxyPorts({ 'mixed-port': 0, 'socks-port': 0, port: 0 })
+    expect(fillPacPorts(defaultPac, ports)).toBe('return "DIRECT; DIRECT; DIRECT;";')
+    for (const protocol of ['PROXY', 'HTTP', 'HTTPS', 'SOCKS', 'SOCKS5']) {
+      expect(fillPacPorts(`return "${protocol} 127.0.0.1:%mixed-port%";`, ports)).toBe(
+        'return "DIRECT";'
+      )
+    }
+    expect(
+      fillPacPorts('return "PROXY custom.example:8080; PROXY localhost:%mixed-port%";', ports)
+    ).toBe('return "PROXY custom.example:8080; DIRECT";')
+  })
+
   it('uses the mixed port for both while it is on', () => {
     expect(localProxyPorts({ 'mixed-port': 7890, 'socks-port': 7891, port: 7892 })).toEqual({
       http: 7890,
