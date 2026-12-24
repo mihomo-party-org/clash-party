@@ -232,4 +232,13 @@ describe('system proxy with the mixed port turned off (#1572)', () => {
 
     expect(h.calls.at(-1)).toBe('auto true http://127.0.0.1:10000/pac')
   })
+
+  it('does not start the PAC server when auto mode has no proxy port', async () => {
+    h.sysProxy = { enable: true, mode: 'auto', bypass: [] }
+    h.mihomo = { 'mixed-port': 0, 'socks-port': 0, port: 0 }
+    const { triggerSysProxy } = await load('win32')
+
+    await expect(triggerSysProxy(true)).rejects.toThrow('sysproxy.error.noProxyPort')
+    expect(h.startPacServer).not.toHaveBeenCalled()
+  })
 })

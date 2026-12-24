@@ -136,7 +136,6 @@ export async function switchPacSysProxyToManual(): Promise<boolean> {
 }
 
 async function enableSysProxy(helperTimeout?: number, forceManual = false): Promise<void> {
-  if (!forceManual) await startPacServer()
   const { sysProxy } = await getAppConfig()
   const { host, bypass = defaultBypass } = sysProxy
   const mode = forceManual ? 'manual' : sysProxy.mode
@@ -145,6 +144,7 @@ async function enableSysProxy(helperTimeout?: number, forceManual = false): Prom
   if (mode === 'auto' ? !port && !socks : !port) {
     throw new Error(i18next.t('sysproxy.error.noProxyPort'))
   }
+  if (!forceManual) await startPacServer()
   const proxyHost = forceManual ? '127.0.0.1' : host || '127.0.0.1'
   const formattedBypass = bypass
     .map((entry) => entry.trim())

@@ -156,10 +156,16 @@ export async function registerShortcut(
     case 'copyEnvShortcut': {
       return globalShortcut.register(newShortcut, async () => {
         const shellType = process.platform === 'win32' ? 'powershell' : 'bash'
-        await copyEnv(shellType)
-        new Notification({
-          title: i18next.t('common.notification.copyEnvSuccess')
-        }).show()
+        try {
+          await copyEnv(shellType)
+          new Notification({
+            title: i18next.t('common.notification.copyEnvSuccess')
+          }).show()
+        } catch (error) {
+          new Notification({
+            title: error instanceof Error ? error.message : String(error)
+          }).show()
+        }
       })
     }
   }

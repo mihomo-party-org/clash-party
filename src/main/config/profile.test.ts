@@ -44,7 +44,8 @@ const mocks = vi.hoisted(() => ({
   generateProfile: vi.fn(),
   hotReload: vi.fn(),
   restartCore: vi.fn(),
-  yamlMaxAliasCount: 100
+  yamlMaxAliasCount: 100,
+  controledMihomo: { 'mixed-port': 7890 } as Record<string, number>
 }))
 
 vi.mock('electron', () => ({ app: { getVersion: () => '2.0.0' } }))
@@ -128,7 +129,7 @@ vi.mock('./app', () => ({
     })
 }))
 vi.mock('./controledMihomo', () => ({
-  getControledMihomoConfig: () => Promise.resolve({ 'mixed-port': 7890 })
+  getControledMihomoConfig: () => Promise.resolve(mocks.controledMihomo)
 }))
 vi.mock('./plugin', () => ({
   getPluginItem: mocks.getPluginItem,
@@ -176,6 +177,7 @@ beforeEach(async () => {
   mocks.checkProfileConfig.mockResolvedValue(undefined)
   mocks.hotReload.mockResolvedValue(undefined)
   mocks.yamlMaxAliasCount = 100
+  mocks.controledMihomo = { 'mixed-port': 7890 }
   // the plugin record the schedule is read from at write time
   mocks.getPluginItem.mockResolvedValue({ id: 'pg', interval: 60, autoUpdate: true })
   // the module caches must match the freshly written files (all real writes go through the queue and keep them in sync)
@@ -754,6 +756,44 @@ describe('remote profile import metadata', () => {
     })
 
     expect(created.name).toBe('my-profile')
+  })
+})
+
+describe('remote profile proxy ports (#1572)', () => {
+  it('uses the separate HTTP port when the mixed port is off', async () => {
+    mocks.controledMihomo = { 'mixed-port': 0, 'socks-port': 0, port: 7892 }
+    mocks.axiosHead.mockResolvedValueOnce({
+      status: 200,
+      headers: { 'content-disposition': 'attachment; filename="proxied.yaml"' }
+    })
+
+    await getProfileImportInfo({
+      url: 'https://example.test/sub',
+      useProxy: true,
+      substore: false,
+      allowFixedInterval: false
+    })
+    expect(mocks.axiosHead).toHaveBeenCalledWith(
+      'https://example.test/sub',
+      expect.objectContaining({
+        proxy: { protocol: 'http', host: '127.0.0.1', port: 7892 }
+      })
+    )
+
+    mocks.axiosGet.mockClear()
+    await createProfile({
+      id: 'proxy-port-profile',
+      type: 'remote',
+      name: 'Proxy Port',
+      url: 'https://example.test/sub',
+      useProxy: true
+    })
+    expect(mocks.axiosGet).toHaveBeenCalledWith(
+      'https://example.test/sub',
+      expect.objectContaining({
+        proxy: { protocol: 'http', host: '127.0.0.1', port: 7892 }
+      })
+    )
   })
 })
 

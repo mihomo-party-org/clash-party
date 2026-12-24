@@ -40,8 +40,15 @@ describe('local proxy ports (#1572)', () => {
     expect(
       fillPacPorts('return "SOCKS 127.0.0.1:%mixed-port%";', { http: 7892, socks: 7891 })
     ).toBe('return "SOCKS 127.0.0.1:7891";')
-    expect(fillPacPorts(defaultPac, { http: 7892 })).toBe(
-      'return "PROXY 127.0.0.1:7892; SOCKS5 127.0.0.1:7892; DIRECT;";'
+    expect(fillPacPorts(defaultPac, { http: 7892 })).toBe('return "PROXY 127.0.0.1:7892; DIRECT;";')
+    expect(fillPacPorts(defaultPac, { socks: 7891 })).toBe(
+      'return "SOCKS5 127.0.0.1:7891; DIRECT;";'
+    )
+    expect(fillPacPorts('return "SOCKS 127.0.0.1:%mixed-port%";', { http: 7892 })).toBe(
+      'return "DIRECT";'
+    )
+    expect(fillPacPorts('return "PROXY 127.0.0.1:%mixed-port%";', { socks: 7891 })).toBe(
+      'return "DIRECT";'
     )
   })
 })

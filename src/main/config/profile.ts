@@ -13,8 +13,8 @@ import axios, { AxiosResponse } from 'axios'
 import { parse, stringify } from '../utils/yaml'
 import { defaultProfile } from '../utils/template'
 import { decryptAgeContent } from '../utils/age'
-import { DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
 import { subStorePort } from '../resolve/server'
+import { localProxyPorts } from '../utils/localProxyPorts'
 import { mihomoCloseAllConnections, mihomoHotReloadConfig } from '../core/mihomoApi'
 import { checkProfileConfig, restartCore, type CheckProfileOptions } from '../core/manager'
 import { generateProfile, globalOverrideIdsNow } from '../core/factory'
@@ -707,8 +707,7 @@ export async function createProfile(
 
   const promise = (async (): Promise<IProfileItem> => {
     const { userAgent, subscriptionTimeout = 30000, yamlMaxAliasCount } = await getAppConfig()
-    const { 'mixed-port': mixedPort = DEFAULT_MIHOMO_PORTS.mixed } =
-      await getControledMihomoConfig()
+    const mixedPort = localProxyPorts(await getControledMihomoConfig()).http ?? 0
     const userItemTimeoutMs =
       typeof newItem.updateTimeout === 'number' && newItem.updateTimeout > 0
         ? newItem.updateTimeout * 1000
@@ -817,9 +816,9 @@ export async function getProfileImportInfo(
   } catch {
     // The metadata probe can run before the core configuration is ready.
   }
-  let mixedPort: number = DEFAULT_MIHOMO_PORTS.mixed
+  let mixedPort = 0
   try {
-    mixedPort = (await getControledMihomoConfig())['mixed-port'] ?? mixedPort
+    mixedPort = localProxyPorts(await getControledMihomoConfig()).http ?? 0
   } catch {
     // Fall back to a direct request when the controlled config is unavailable.
   }

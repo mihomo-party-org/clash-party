@@ -25,6 +25,21 @@ export function localProxyPorts(config: Partial<IMihomoConfig>): LocalProxyPorts
 // script does). Fill a SOCKS entry with the SOCKS port and anything else with the HTTP port, so a
 // script keeps working when the mixed port is off. With the mixed port on both are the same.
 export function fillPacPorts(script: string, { http, socks }: LocalProxyPorts): string {
+  if (http && !socks) {
+    return script
+      .replace(/SOCKS5?\s+[^;"']*?:%mixed-port%\s*;\s*/gi, '')
+      .replace(/SOCKS5?\s+[^;"']*?:%mixed-port%/gi, 'DIRECT')
+      .replaceAll('%mixed-port%', String(http))
+  }
+  if (!http && socks) {
+    return script
+      .replace(/(?:PROXY|HTTP|HTTPS)\s+[^;"']*?:%mixed-port%\s*;\s*/gi, '')
+      .replace(/(?:PROXY|HTTP|HTTPS)\s+[^;"']*?:%mixed-port%/gi, 'DIRECT')
+      .replace(/(SOCKS5?\s+[^;"']*?:)%mixed-port%/gi, (_match, entry: string) => {
+        return `${entry}${socks}`
+      })
+      .replaceAll('%mixed-port%', String(socks))
+  }
   return script
     .replace(/(SOCKS5?\s+[^;"']*?:)%mixed-port%/gi, (_match, entry: string) => {
       return `${entry}${socks ?? http ?? 0}`

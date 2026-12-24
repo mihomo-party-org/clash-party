@@ -13,14 +13,29 @@ const h = vi.hoisted(() => ({
   getAppConfig: vi.fn(),
   getControledMihomoConfig: vi.fn(),
   proxyError: vi.fn(),
-  systemError: vi.fn()
+  systemError: vi.fn(),
+  Worker: vi.fn<(path: string, options?: { env?: Record<string, string> }) => unknown>(),
+  chromeGet: vi.fn(),
+  existsSync: vi.fn(),
+  mkdirSync: vi.fn(),
+  writeFile: vi.fn(),
+  rm: vi.fn(),
+  cp: vi.fn(),
+  admZipExtract: vi.fn()
 }))
 
 vi.mock('http', () => ({ default: { createServer: h.httpCreateServer } }))
 vi.mock('net', () => ({ default: { createServer: h.netCreateServer } }))
-vi.mock('worker_threads', () => ({ Worker: vi.fn() }))
+vi.mock('worker_threads', () => ({ Worker: h.Worker }))
+vi.mock('fs', () => ({ existsSync: h.existsSync, mkdirSync: h.mkdirSync }))
+vi.mock('fs/promises', () => ({ writeFile: h.writeFile, rm: h.rm, cp: h.cp }))
+vi.mock('adm-zip', () => ({
+  default: class {
+    extractAllTo = h.admZipExtract
+  }
+}))
 vi.mock('electron', () => ({
-  nativeImage: vi.fn(() => ({ toDataURL: () => 'data:image/png;base64,icon' }))
+  nativeImage: { createFromPath: vi.fn(() => ({ toDataURL: () => 'data:image/png;base64,icon' })) }
 }))
 vi.mock('express', () => {
   const app = { use: vi.fn() }
@@ -42,7 +57,7 @@ vi.mock('../utils/logger', () => ({
   systemLogger: { info: vi.fn(), warn: vi.fn(), error: h.systemError, debug: vi.fn() }
 }))
 vi.mock('../utils/logFile', () => ({ createCappedLogWritableStream: vi.fn() }))
-vi.mock('../utils/chromeRequest', () => ({ get: vi.fn() }))
+vi.mock('../utils/chromeRequest', () => ({ get: h.chromeGet }))
 vi.mock('../../../resources/subStoreIcon.png?asset', () => ({ default: 'substore-icon' }))
 
 let serverModule: typeof import('./server')
@@ -70,6 +85,18 @@ beforeEach(async () => {
   h.getControledMihomoConfig.mockResolvedValue({})
   h.proxyError.mockResolvedValue(undefined)
   h.systemError.mockResolvedValue(undefined)
+  h.Worker.mockImplementation(function () {
+    return {
+      stdout: { pipe: vi.fn() },
+      stderr: { pipe: vi.fn() },
+      terminate: vi.fn()
+    }
+  })
+  h.existsSync.mockReturnValue(false)
+  h.writeFile.mockResolvedValue(undefined)
+  h.rm.mockResolvedValue(undefined)
+  h.cp.mockResolvedValue(undefined)
+  h.chromeGet.mockResolvedValue({ data: Buffer.from('archive') })
 
   h.netCreateServer.mockImplementation(() => {
     const probe = new EventEmitter() as EventEmitter & {
@@ -141,5 +168,52 @@ describe('startSubStoreFrontendServer', () => {
 
     await expect(serverModule.startSubStoreFrontendServer()).resolves.toBeUndefined()
     expect(h.httpCreateServer).not.toHaveBeenCalled()
+  })
+})
+
+describe('Sub-Store proxy port (#1572)', () => {
+  beforeEach(() => {
+    h.getAppConfig.mockResolvedValue({
+      useSubStore: true,
+      useCustomSubStore: false,
+      useProxyInSubStore: true,
+      subStoreHost: '127.0.0.1'
+    })
+  })
+
+  it('uses the HTTP port when the mixed port is off and avoids port 0', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'mixed-port': 0, 'socks-port': 0, port: 7892 })
+
+    await serverModule.startSubStoreBackendServer()
+    const workerEnv = h.Worker.mock.calls[0]?.[1]?.env
+    expect(workerEnv).toMatchObject({
+      HTTP_PROXY: 'http://127.0.0.1:7892',
+      HTTPS_PROXY: 'http://127.0.0.1:7892',
+      ALL_PROXY: 'http://127.0.0.1:7892'
+    })
+
+    await serverModule.downloadSubStore()
+    expect(h.chromeGet).toHaveBeenCalledTimes(2)
+    for (const [, options] of h.chromeGet.mock.calls) {
+      expect(options).toMatchObject({
+        proxy: { protocol: 'http', host: '127.0.0.1', port: 7892 }
+      })
+    }
+  })
+
+  it('does not inject proxy port 0 when no port is enabled', async () => {
+    h.getControledMihomoConfig.mockResolvedValue({ 'mixed-port': 0, 'socks-port': 0, port: 0 })
+
+    await serverModule.startSubStoreBackendServer()
+    const workerEnv = h.Worker.mock.calls[0]?.[1]?.env
+    expect(workerEnv).not.toHaveProperty('HTTP_PROXY')
+    expect(workerEnv).not.toHaveProperty('HTTPS_PROXY')
+    expect(workerEnv).not.toHaveProperty('ALL_PROXY')
+
+    await serverModule.downloadSubStore()
+    expect(h.chromeGet).toHaveBeenCalledTimes(2)
+    for (const [, options] of h.chromeGet.mock.calls) {
+      expect(options).toMatchObject({ proxy: false })
+    }
   })
 })

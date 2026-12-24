@@ -294,4 +294,15 @@ describe('copy env with the mixed port turned off (#1572)', () => {
       '$env:HTTP_PROXY="socks5://127.0.0.1:7891"; $env:HTTPS_PROXY="socks5://127.0.0.1:7891"'
     )
   })
+
+  it('throws without writing the clipboard when no proxy port is enabled', async () => {
+    mocks.getControledMihomoConfig.mockResolvedValue({
+      'mixed-port': 0,
+      'socks-port': 0,
+      port: 0
+    })
+
+    await expect(copyEnv('bash')).rejects.toThrow('sysproxy.error.noProxyPort')
+    expect(writeClipboardText).not.toHaveBeenCalled()
+  })
 })
