@@ -110,8 +110,9 @@ async function createFloatingWindow(): Promise<void> {
         win.destroy()
       }
       // 被 recreateFloatingWindow 替换掉的旧窗口不算悬浮窗没了，不能把托盘找回来（#1398）
+      // 运行期崩溃只临时恢复托盘，不持久化 disableTray: false；下次启动悬浮窗仍会回来（#1398 / #2046）
       if (isCurrentWindow) {
-        void restoreTrayIcon()
+        void restoreTrayIcon(false)
       }
     })
 
@@ -163,10 +164,11 @@ async function createFloatingWindow(): Promise<void> {
 
 // 只有在悬浮窗顶上时才允许关掉托盘图标（见 general-config.tsx）。悬浮窗一旦没了，
 // 必须把托盘找回来：否则主窗口一关就再没有任何入口，用户只能去任务管理器杀进程（#2046）。
-async function restoreTrayIcon(): Promise<void> {
+// persist=false 仅临时恢复当前会话的托盘入口，不清掉用户的 disableTray: true 设置（#1398 / #2046）。
+async function restoreTrayIcon(persist = true): Promise<void> {
   try {
     await showTrayIcon()
-    await patchAppConfig({ disableTray: false })
+    if (persist) await patchAppConfig({ disableTray: false })
   } catch (error) {
     logError('Failed to restore tray icon', error)
   }
@@ -189,8 +191,9 @@ export async function showFloatingWindow(): Promise<void> {
     } else {
       await patchAppConfig({ floatingWindowCompatMode: true })
     }
-    // 这次没建起来，本次会话就没有悬浮窗可用了
-    await restoreTrayIcon()
+    // 这次没建起来，本次会话就没有悬浮窗可用了。仅当兼容模式也失败、已禁用悬浮窗时
+    // 才持久化恢复托盘；切到兼容模式时下次启动悬浮窗仍会回来，当前会话临时显示托盘即可（#1398 / #2046）。
+    await restoreTrayIcon(floatingWindowCompatMode)
     throw error
   }
 }

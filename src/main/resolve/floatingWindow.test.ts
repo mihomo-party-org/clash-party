@@ -135,7 +135,7 @@ describe('floating window tray restore', () => {
 
     expect(current?.destroy).toHaveBeenCalledTimes(1)
     expect(mocks.showTrayIcon).toHaveBeenCalledTimes(1)
-    expect(mocks.patchAppConfig).toHaveBeenCalledWith({ disableTray: false })
+    expect(mocks.patchAppConfig).not.toHaveBeenCalled()
   })
 
   it('keeps the new window when the replaced one fails to load afterwards', async () => {
@@ -168,5 +168,16 @@ describe('floating window tray restore', () => {
 
     expect(mocks.showTrayIcon).toHaveBeenCalledTimes(1)
     expect(mocks.patchAppConfig).toHaveBeenCalledWith({ disableTray: false })
+  })
+
+  it('does not persist disabling the tray when falling back to compatibility mode', async () => {
+    mocks.getAppConfig.mockResolvedValue({ floatingWindowCompatMode: false })
+    mocks.failCreate.value = true
+
+    await expect(recreateFloatingWindow()).rejects.toThrow('create failed')
+
+    expect(mocks.showTrayIcon).toHaveBeenCalledTimes(1)
+    expect(mocks.patchAppConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.patchAppConfig).toHaveBeenCalledWith({ floatingWindowCompatMode: true })
   })
 })
