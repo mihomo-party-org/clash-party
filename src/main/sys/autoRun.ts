@@ -75,15 +75,27 @@ function getTaskXml(asAdmin: boolean): string {
 `
 }
 
-// 查询开机任务：不存在、旧版（启动的是失效的旧程序）或当前版本
-async function queryAutoRunTask(): Promise<'none' | 'legacy' | 'current'> {
+// schtasks 和 reg 按系统代码页输出，路径里的非 ASCII 字符会变成 ? 或乱码，只比较 ASCII 部分
+function startsCurrentApp(command: string): boolean {
+  const pattern = exePath()
+    .split(/[^\x20-\x7e]+/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.+')
+  return new RegExp(`^"?${pattern}"?$`, 'is').test(command.trim())
+}
+
+// 查询开机任务：不存在、旧版（启动的是失效的旧程序）、启动其他位置的程序（旧安装目录、另一份便携版）或当前程序
+async function queryAutoRunTask(): Promise<'none' | 'legacy' | 'other' | 'current'> {
   try {
     const { stdout } = await promisify(exec)(
       `chcp 437 && %SystemRoot%\\System32\\schtasks.exe /query /tn "${appName}" /xml`,
       { windowsHide: true }
     )
     // 输出可能是 UTF-16，去掉空字符后再查找
-    return stdout.replace(/\0/g, '').includes(legacyRunnerName) ? 'legacy' : 'current'
+    const xml = stdout.replace(/\0/g, '')
+    if (xml.includes(legacyRunnerName)) return 'legacy'
+    const command = xml.match(/<Command>(.*?)<\/Command>/s)?.[1]
+    return command !== undefined && startsCurrentApp(command) ? 'current' : 'other'
   } catch {
     return 'none'
   }
@@ -119,7 +131,7 @@ export async function cleanupLegacyAutoRun(): Promise<void> {
 export async function checkAutoRun(): Promise<boolean> {
   if (process.platform === 'win32') {
     const execFilePromise = promisify(execFile)
-    // 先检查任务计划程序；旧版任务启动的是失效的旧程序，不算已开启
+    // 先检查任务计划程序；启动的不是当前程序时不算已开启
     if ((await queryAutoRunTask()) === 'current') {
       return true
     }
@@ -128,7 +140,8 @@ export async function checkAutoRun(): Promise<boolean> {
     try {
       const regPath = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
       const { stdout } = await execFilePromise('reg', ['query', regPath, '/v', appName])
-      return stdout.includes(appName)
+      const command = stdout.match(/REG_SZ\s+(.*)/)?.[1]
+      return command !== undefined && startsCurrentApp(command)
     } catch {
       return false
     }
@@ -183,7 +196,7 @@ export async function enableAutoRun(): Promise<void> {
     }
 
     if (!taskCreated) {
-      // 拒绝 UAC 时旧版任务仍在，不能当作创建成功，否则会跳过注册表备用方案
+      // 拒绝 UAC 时原来的任务仍在，不能当作创建成功，否则会跳过注册表备用方案
       taskCreated = (await queryAutoRunTask()) === 'current'
       if (!taskCreated) {
         await managerLogger.warn('Scheduled task creation may have failed or been rejected')

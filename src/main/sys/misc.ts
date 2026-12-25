@@ -1,17 +1,11 @@
-import { exec, execFile, spawn } from 'child_process'
+import { exec, execFile } from 'child_process'
 import { readFile } from 'fs/promises'
 import path from 'path'
 import { promisify } from 'util'
 import { app, dialog, nativeImage, nativeTheme, shell } from 'electron'
 import i18next from 'i18next'
-import {
-  dataDir,
-  exePath,
-  mihomoCorePath,
-  overridePath,
-  profilePath,
-  resourcesDir
-} from '../utils/dirs'
+import { exePath, mihomoCorePath, overridePath, profilePath, resourcesDir } from '../utils/dirs'
+import { requestDataReset } from '../utils/resetData'
 import { checkAdminPrivileges } from '../core/admin'
 
 export function getFilePath(
@@ -106,31 +100,7 @@ export function setNativeTheme(theme: 'system' | 'light' | 'dark'): void {
 }
 
 export function resetAppConfig(): void {
-  if (process.platform === 'win32') {
-    spawn(
-      'cmd',
-      [
-        '/C',
-        `"timeout /t 2 /nobreak >nul && rmdir /s /q "${dataDir()}" && start "" "${exePath()}""`
-      ],
-      {
-        shell: true,
-        detached: true
-      }
-    ).unref()
-  } else {
-    const script = `while kill -0 ${process.pid} 2>/dev/null; do
-  sleep 0.1
-done
-  rm -rf '${dataDir()}'
-  ${process.argv.join(' ')} & disown
-exit
-`
-    spawn('sh', ['-c', `"${script}"`], {
-      shell: true,
-      detached: true,
-      stdio: 'ignore'
-    })
-  }
+  requestDataReset()
+  app.relaunch()
   app.quit()
 }
