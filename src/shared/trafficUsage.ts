@@ -120,7 +120,6 @@ export class TrafficUsageAccumulator {
     const downloadTotal = info.downloadTotal || 0
     if (uploadTotal < this.lastUploadTotal || downloadTotal < this.lastDownloadTotal) {
       this.lastConnections.clear()
-      this.pending.clear()
     }
     this.lastUploadTotal = uploadTotal
     this.lastDownloadTotal = downloadTotal
