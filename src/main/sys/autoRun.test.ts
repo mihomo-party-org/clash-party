@@ -2,6 +2,8 @@ import path from 'path'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 const APP_DATA = 'C:\\Users\\me\\AppData\\Roaming'
+const EXE = 'C:\\Program Files\\Clash Party\\Clash Party.exe'
+const OLD_EXE = 'D:\\Old\\Clash Party.exe'
 const DATA_DIR = path.join(APP_DATA, 'mihomo-party')
 const PORTABLE_DATA_DIR = 'D:\\Clash Party\\data'
 const RUNNER = path.join(DATA_DIR, 'tasks', 'mihomo-party-run.exe')
@@ -13,7 +15,8 @@ const mocks = vi.hoisted(() => ({
   rm: vi.fn(),
   writeFile: vi.fn(),
   checkAdminPrivileges: vi.fn(),
-  dataDir: ''
+  dataDir: '',
+  exePath: ''
 }))
 
 vi.mock('child_process', () => ({ exec: mocks.exec, execFile: mocks.execFile }))
@@ -27,7 +30,7 @@ vi.mock('fs/promises', () => ({
 vi.mock('electron', () => ({ app: { getPath: () => APP_DATA } }))
 vi.mock('../utils/dirs', () => ({
   dataDir: () => mocks.dataDir,
-  exePath: () => 'C:\\Program Files\\Clash Party\\Clash Party.exe',
+  exePath: () => mocks.exePath,
   homeDir: 'C:\\Users\\me'
 }))
 vi.mock('../utils/logger', () => ({
@@ -58,7 +61,12 @@ const CURRENT_TASK = `<?xml version="1.0" encoding="UTF-16"?>
 type ExecCallback = (error: Error | null, result?: { stdout: string; stderr: string }) => void
 
 // `task` is the scheduled task XML, or null when the task does not exist.
-function mockWindows(task: string | null, registry = false, declineUac = false): void {
+// `registry` is the program in the Run key entry, or false when there is no entry.
+function mockWindows(
+  task: string | null,
+  registry: string | false = false,
+  declineUac = false
+): void {
   mocks.exec.mockImplementation((command: string, ...rest: unknown[]) => {
     const cb = rest[rest.length - 1] as ExecCallback
     if (command.includes('/query')) {
@@ -73,7 +81,11 @@ function mockWindows(task: string | null, registry = false, declineUac = false):
   })
   mocks.execFile.mockImplementation((_file: string, args: string[], cb: ExecCallback) => {
     if (args[0] === 'query' && !registry) cb(new Error('not found'))
-    else cb(null, { stdout: registry ? 'mihomo-party    REG_SZ    "x"' : '', stderr: '' })
+    else
+      cb(null, {
+        stdout: registry ? `\r\n    mihomo-party    REG_SZ    "${registry}"\r\n\r\n` : '',
+        stderr: ''
+      })
   })
 }
 
@@ -87,6 +99,7 @@ beforeEach(() => {
   vi.resetModules()
   for (const mock of Object.values(mocks)) if (typeof mock === 'function') mock.mockReset()
   mocks.dataDir = DATA_DIR
+  mocks.exePath = EXE
   mocks.rm.mockResolvedValue(undefined)
   mocks.writeFile.mockResolvedValue(undefined)
   Object.defineProperty(process, 'platform', { value: 'win32' })
@@ -116,8 +129,30 @@ describe('checkAutoRun on Windows', () => {
   })
 
   it('still falls back to the registry entry', async () => {
-    mockWindows(LEGACY_TASK, true)
+    mockWindows(LEGACY_TASK, EXE)
     const { checkAutoRun } = await import('./autoRun')
+    expect(await checkAutoRun()).toBe(true)
+  })
+
+  it('does not count a task that starts a copy in another folder (#1644)', async () => {
+    mockWindows(CURRENT_TASK.replace(EXE, OLD_EXE))
+    const { checkAutoRun } = await import('./autoRun')
+    expect(await checkAutoRun()).toBe(false)
+  })
+
+  it('does not count a registry entry that starts a copy in another folder (#1644)', async () => {
+    mockWindows(null, OLD_EXE)
+    const { checkAutoRun } = await import('./autoRun')
+    expect(await checkAutoRun()).toBe(false)
+  })
+
+  it('recognises the current program when the code page garbles its path', async () => {
+    mocks.exePath = 'D:\\软件\\Clash Party\\Clash Party.exe'
+    mockWindows(CURRENT_TASK.replace(EXE, 'D:\\??\\Clash Party\\Clash Party.exe'))
+    const { checkAutoRun } = await import('./autoRun')
+    expect(await checkAutoRun()).toBe(true)
+
+    mockWindows(null, 'D:\\\ufffd\ufffd\ufffd\\Clash Party\\Clash Party.exe')
     expect(await checkAutoRun()).toBe(true)
   })
 
@@ -207,6 +242,16 @@ describe('enableAutoRun on Windows', () => {
         '"C:\\Program Files\\Clash Party\\Clash Party.exe"'
       ])
     )
+  })
+
+  it('falls back to the registry when UAC is declined and the task starts another copy', async () => {
+    mockWindows(CURRENT_TASK.replace(EXE, OLD_EXE), false, true)
+    mocks.checkAdminPrivileges.mockResolvedValue(false)
+    const { enableAutoRun } = await import('./autoRun')
+
+    await enableAutoRun()
+    const regAdd = mocks.execFile.mock.calls.find((call) => call[1][0] === 'add')
+    expect(regAdd?.[1]).toContain(`"${EXE}"`)
   })
 
   it('does not add the registry entry when the task was rewritten', async () => {
