@@ -1,10 +1,11 @@
-import { exec } from 'child_process'
+import { exec, execFile } from 'child_process'
 import { promisify } from 'util'
 import { net } from 'electron'
 import axios from 'axios'
 import { getAppConfig, patchAppConfig } from '../config'
 
 const execPromise = promisify(exec)
+const execFilePromise = promisify(execFile)
 const helperSocketPath = '/tmp/mihomo-party-helper.sock'
 const publicDNS = '223.5.5.5'
 const emptyDNS = 'Empty'
@@ -72,9 +73,10 @@ async function setDNS(dns: string, timeout?: number, signal?: AbortSignal): Prom
     if (timeout !== undefined || signal?.aborted) throw error
     // fallback to osascript if helper not available
     const shell = `networksetup -setdnsservers "${service}" ${dns}`
-    const command = `do shell script "${shell}" with administrator privileges`
+    // JSON.stringify 转义命令里的引号，否则 AppleScript 会在服务名处报语法错误
+    const command = `do shell script ${JSON.stringify(shell)} with administrator privileges`
     // 取消时结束还在等授权的 osascript 进程，这条命令就不会再执行
-    await execPromise(`osascript -e '${command}'`, { signal })
+    await execFilePromise('osascript', ['-e', command], { signal })
   }
 }
 

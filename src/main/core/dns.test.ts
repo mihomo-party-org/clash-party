@@ -2,19 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   exec: vi.fn(),
+  execFile: vi.fn(),
   getAppConfig: vi.fn(),
   patchAppConfig: vi.fn(),
   post: vi.fn(),
   isOnline: vi.fn()
 }))
 
-vi.mock('child_process', () => ({ exec: mocks.exec }))
+vi.mock('child_process', () => ({ exec: mocks.exec, execFile: mocks.execFile }))
 vi.mock('electron', () => ({ net: { isOnline: mocks.isOnline } }))
 vi.mock('axios', () => ({ default: { post: mocks.post } }))
 vi.mock('../config', () => ({
   getAppConfig: mocks.getAppConfig,
   patchAppConfig: mocks.patchAppConfig
 }))
+
+type ExecCallback = (error: Error | null, result?: unknown) => void
 
 function mockNetworkSetup(dns: string): void {
   mocks.exec.mockImplementation(
@@ -75,6 +78,28 @@ describe('macOS DNS protection', () => {
 
     expect(mocks.post).not.toHaveBeenCalled()
     expect(mocks.patchAppConfig).not.toHaveBeenCalled()
+  })
+
+  it('escapes the service name for AppleScript when the helper is unavailable (#1491)', async () => {
+    mockNetworkSetup("There aren't any DNS Servers set on Wi-Fi.\n")
+    mocks.getAppConfig.mockResolvedValue({ originDNS: 'Empty' })
+    mocks.post.mockRejectedValue(new Error('helper not available'))
+    mocks.execFile.mockImplementation((...args: unknown[]) =>
+      (args[args.length - 1] as ExecCallback)(null, { stdout: '' })
+    )
+    const { setPublicDNS } = await import('./dns')
+
+    await setPublicDNS()
+
+    expect(mocks.execFile).toHaveBeenCalledWith(
+      'osascript',
+      [
+        '-e',
+        'do shell script "networksetup -setdnsservers \\"Wi-Fi\\" 223.5.5.5" with administrator privileges'
+      ],
+      { signal: expect.any(AbortSignal) },
+      expect.any(Function)
+    )
   })
 })
 
@@ -234,15 +259,20 @@ describe('macOS DNS changes run one at a time (#2249)', () => {
     let approveLate = (): void => {}
     let promptSignal: AbortSignal | undefined
     mocks.post.mockRejectedValue(new Error('helper not available'))
-    mocks.exec.mockImplementation((command: string, ...rest: unknown[]) => {
-      // exec(command, callback) or exec(command, options, callback)
-      const callback = rest.pop() as (error: Error | null, result?: unknown) => void
-      const options = (rest[0] ?? {}) as { signal?: AbortSignal }
+    mocks.exec.mockImplementation((command: string, callback: ExecCallback) => {
       if (command === 'route -n get default') return callback(null, { stdout: 'interface: en0\n' })
       if (command === 'networksetup -listnetworkserviceorder') {
         return callback(null, { stdout: '(1) Wi-Fi\nDevice: en0\n' })
       }
-      if (command.startsWith('osascript')) {
+      return callback(null, { stdout: `${systemDNS}\n` })
+    })
+    mocks.execFile.mockImplementation(
+      (
+        _file: string,
+        _args: string[],
+        options: { signal?: AbortSignal },
+        callback: ExecCallback
+      ) => {
         promptSignal = options.signal
         options.signal?.addEventListener('abort', () => callback(new Error('aborted')))
         // the user types the password after the app has quit
@@ -251,16 +281,12 @@ describe('macOS DNS changes run one at a time (#2249)', () => {
           systemDNS = '223.5.5.5'
           callback(null, { stdout: '' })
         }
-        return
       }
-      return callback(null, { stdout: `${systemDNS}\n` })
-    })
+    )
     const { setPublicDNS, recoverDNS } = await import('./dns')
 
     const set = setPublicDNS()
-    await vi.waitFor(() =>
-      expect(mocks.exec.mock.calls.some(([command]) => command.startsWith('osascript'))).toBe(true)
-    )
+    await vi.waitFor(() => expect(mocks.execFile).toHaveBeenCalledOnce())
     // the helper is not available, so the restore itself fails and the origin stays recorded
     await expect(recoverDNS({ force: true, timeout: 50 })).rejects.toThrow('helper not available')
     approveLate()
