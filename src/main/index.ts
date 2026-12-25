@@ -44,6 +44,7 @@ import {
 } from './lifecycle'
 import { configureAppPaths } from './utils/dirs'
 import { getWindowsPowerShellMajorVersion } from './utils/powershell'
+import { resetDataIfRequested } from './utils/resetData'
 import { setTrafficUsageEnabled } from './traffic/recorder'
 import { stopMcpServer, syncMcpServer } from './mcp'
 
@@ -84,6 +85,13 @@ waitForAdminRestartSource()
 const gotTheLock = app.requestSingleInstanceLock()
 if (!gotTheLock) {
   app.quit()
+} else {
+  try {
+    const failed = resetDataIfRequested()
+    if (failed.length > 0) mainLogger.warn(`Reset left files behind: ${failed.join('; ')}`)
+  } catch (e) {
+    mainLogger.error('Failed to reset the application data', e)
+  }
 }
 
 async function initApp(): Promise<void> {
