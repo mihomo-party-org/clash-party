@@ -114,6 +114,13 @@ async function removeProfileWorkDir(id: string): Promise<void> {
 // 每次经写队列提交的写入 +1：一次迟到的冷加载 / 强制读取不得用旧内容覆盖比它新的缓存（R2-ISS-045 同型）
 let profileConfigVersion = 0
 
+// 1.8.9 及更早版本删除或排序订阅时会在列表里留下 null，之后每次启动都在读取 id 时崩溃
+function normalizeProfileItems(config: IProfileConfig): void {
+  config.items = Array.isArray(config.items)
+    ? config.items.filter((item) => item !== null && typeof item === 'object')
+    : []
+}
+
 export async function getProfileConfig(force = false): Promise<IProfileConfig> {
   if (force || !profileConfig) {
     const seen = profileConfigVersion
@@ -123,7 +130,7 @@ export async function getProfileConfig(force = false): Promise<IProfileConfig> {
     if (profileConfigVersion === seen || !profileConfig) profileConfig = loaded
   }
   if (typeof profileConfig !== 'object') profileConfig = { items: [] }
-  if (!Array.isArray(profileConfig.items)) profileConfig.items = []
+  normalizeProfileItems(profileConfig)
   return JSON.parse(JSON.stringify(profileConfig))
 }
 
@@ -148,7 +155,7 @@ export async function updateProfileConfig(
     if (typeof currentConfig !== 'object') {
       throw new Error('Profile config is invalid')
     }
-    if (!Array.isArray(currentConfig.items)) currentConfig.items = []
+    normalizeProfileItems(currentConfig)
     const nextConfig = await updater(JSON.parse(JSON.stringify(currentConfig)))
     await atomicWriteFile(profileConfigPath(), stringify(nextConfig), { encoding: 'utf8' })
     profileConfig = nextConfig
