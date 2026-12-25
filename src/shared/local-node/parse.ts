@@ -657,8 +657,17 @@ function parseSocks(raw: string, scheme: string): LocalObject {
   if (colonIndex >= 0) {
     setValue(node, 'username', decodeComponent(parts.userinfo.slice(0, colonIndex)))
     setValue(node, 'password', decodeComponent(parts.userinfo.slice(colonIndex + 1)))
+    return node
+  }
+  const username = decodeComponent(parts.userinfo)
+  // v2rayN 等客户端导出 socks://base64(user:pass)@host:port，与 ss 的 base64 userinfo 同理
+  const decoded = decodeBase64(username)
+  const decodedColon = decoded && !decoded.includes('\uFFFD') ? decoded.indexOf(':') : -1
+  if (decoded && decodedColon >= 0) {
+    setValue(node, 'username', decoded.slice(0, decodedColon))
+    setValue(node, 'password', decoded.slice(decodedColon + 1))
   } else {
-    setValue(node, 'username', decodeComponent(parts.userinfo))
+    setValue(node, 'username', username)
   }
   return node
 }
