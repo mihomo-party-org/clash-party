@@ -192,7 +192,10 @@ export async function findConnectionPid(
   const portHex = port.toString(16).padStart(4, '0').toUpperCase()
   const address = procAddress(metadata.sourceIP) || ''
   const snapshot = await getSocketSnapshot(procRoot)
-  const inodes = snapshot.endpoints.get(endpointKey(network, address, portHex))
+  let inodes = snapshot.endpoints.get(endpointKey(network, address, portHex))
+  if (!inodes && network === 'udp' && address) {
+    inodes = snapshot.endpoints.get(endpointKey(network, '0'.repeat(address.length), portHex))
+  }
   if (!inodes) return undefined
 
   const processPath = metadata.processPath || ''
