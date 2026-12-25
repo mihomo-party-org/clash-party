@@ -15,6 +15,9 @@ pub const BLESSED_STATE_DIR: &str = "/var/lib/clash-party";
 pub const BLESSED_HELPER_NAME: &str = "clash-party-helper";
 const MAX_BLESSED_BINARY_SIZE: u64 = 256 * 1024 * 1024;
 const MAX_RECLAIM_DEPTH: usize = 16;
+const SELINUX_ENFORCE_PATH: &str = "/sys/fs/selinux/enforce";
+const SELINUX_XATTR: &CStr = c"security.selinux";
+const SELINUX_BIN_TYPE: &str = "bin_t";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -418,6 +421,80 @@ fn ensure_secure_state_dirs(dirs: &[&Path], dst_owner_uid: u32) -> Result<(), St
     Ok(())
 }
 
+fn selinux_enforcing() -> Option<bool> {
+    match fs::read_to_string(SELINUX_ENFORCE_PATH).ok()?.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn replace_selinux_type(context: &str, new_type: &str) -> Option<String> {
+    let mut parts: Vec<&str> = context
+        .trim_end_matches(|c: char| c == '\0' || c.is_whitespace())
+        .split(':')
+        .collect();
+    if parts.len() < 3 || parts[..3].iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    parts[2] = new_type;
+    Some(parts.join(":"))
+}
+
+fn set_selinux_bin_type_fd(fd: RawFd) -> Result<(), String> {
+    let size = unsafe { libc::fgetxattr(fd, SELINUX_XATTR.as_ptr(), std::ptr::null_mut(), 0) };
+    if size < 0 {
+        return Err(format!("fgetxattr: {}", io::Error::last_os_error()));
+    }
+    if size == 0 {
+        return Err("empty SELinux context".into());
+    }
+    let mut buf = vec![0u8; size as usize];
+    let len = unsafe {
+        libc::fgetxattr(
+            fd,
+            SELINUX_XATTR.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if len < 0 {
+        return Err(format!("fgetxattr: {}", io::Error::last_os_error()));
+    }
+    let raw = String::from_utf8_lossy(&buf[..len as usize]);
+    let context = raw.trim_end_matches(|c: char| c == '\0' || c.is_whitespace());
+    let next = replace_selinux_type(context, SELINUX_BIN_TYPE)
+        .ok_or_else(|| format!("invalid SELinux context: {context:?}"))?;
+    if context == next {
+        return Ok(());
+    }
+    let c_next = CString::new(next).map_err(|_| "SELinux context contains NUL".to_string())?;
+    let rc = unsafe {
+        libc::fsetxattr(
+            fd,
+            SELINUX_XATTR.as_ptr(),
+            c_next.as_ptr().cast(),
+            c_next.as_bytes_with_nul().len(),
+            0,
+        )
+    };
+    if rc < 0 {
+        return Err(format!("fsetxattr: {}", io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_selinux_bin_type_fd(fd: RawFd) -> Result<(), String> {
+    let Some(enforcing) = selinux_enforcing() else {
+        return Ok(());
+    };
+    match set_selinux_bin_type_fd(fd) {
+        Ok(()) => Ok(()),
+        Err(err) if enforcing => Err(err),
+        Err(_) => Ok(()),
+    }
+}
+
 pub fn stage_verified_elf_file(
     mut src_file: File,
     state_dir: &str,
@@ -487,6 +564,9 @@ pub fn stage_verified_elf_file(
             "chmod staged binary: {}",
             io::Error::last_os_error()
         ));
+    }
+    if dst_owner_uid == 0 && euid == 0 {
+        ensure_selinux_bin_type_fd(tmp_file.as_raw_fd())?;
     }
     tmp_file
         .sync_all()
@@ -1268,5 +1348,26 @@ mod tests {
         assert!(parse_passwd_entry("alice:x:1000:1001::/home/alice:/bin/sh", 1001).is_err());
         let self_acc = lookup_user_account(uid).unwrap();
         assert_eq!(self_acc.uid, uid);
+    }
+
+    #[test]
+    fn selinux_context_replacement() {
+        assert_eq!(
+            replace_selinux_type("unconfined_u:object_r:var_lib_t:s0\0", SELINUX_BIN_TYPE),
+            Some("unconfined_u:object_r:bin_t:s0".to_string())
+        );
+        assert_eq!(
+            replace_selinux_type(
+                "system_u:object_r:var_lib_t:s0-s0:c0.c1023",
+                SELINUX_BIN_TYPE
+            ),
+            Some("system_u:object_r:bin_t:s0-s0:c0.c1023".to_string())
+        );
+        assert_eq!(
+            replace_selinux_type("u:r:var_lib_t", SELINUX_BIN_TYPE),
+            Some("u:r:bin_t".to_string())
+        );
+        assert_eq!(replace_selinux_type("bin_t", SELINUX_BIN_TYPE), None);
+        assert_eq!(replace_selinux_type("u:r::s0", SELINUX_BIN_TYPE), None);
     }
 }
