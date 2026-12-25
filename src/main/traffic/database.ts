@@ -90,12 +90,10 @@ class TrafficDatabaseClient {
     worker.on('error', (error) => this.handleWorkerFailure(worker, error))
     worker.on('exit', (code) => {
       if (this.worker !== worker) return
-      if (code !== 0 && !this.closing)
-        this.handleWorkerFailure(
-          worker,
-          new Error(`Traffic database worker exited with code ${code}`)
-        )
-      else this.worker = null
+      this.handleWorkerFailure(
+        worker,
+        new Error(`Traffic database worker exited with code ${code}`)
+      )
     })
     worker.unref()
     this.worker = worker
