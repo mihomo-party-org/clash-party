@@ -532,7 +532,8 @@ export const mihomoGroupDelay = async (group: string, url?: string): Promise<IMi
   return await instance.get(`/group/${encodeURIComponent(group)}/delay`, {
     params: {
       url: delayTestUrl || url || 'https://www.gstatic.com/generate_204',
-      timeout: delayTestTimeout || 5000
+      timeout: delayTestTimeout || 5000,
+      'keep-fixed': true
     }
   })
 }

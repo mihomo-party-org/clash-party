@@ -72,6 +72,7 @@ const h = vi.hoisted(() => ({
   getControledMihomoConfig: vi.fn(),
   clearTailscaleAuthNotifications: vi.fn(),
   generateProfile: vi.fn(),
+  axiosGet: vi.fn(),
   axiosPut: vi.fn(),
   axiosPatch: vi.fn(),
   needsCoreRestartForTun: vi.fn(),
@@ -83,6 +84,7 @@ vi.mock('axios', () => ({
     create: (config: Record<string, unknown>) => {
       h.axiosConfigs.push(config)
       return {
+        get: h.axiosGet,
         put: h.axiosPut,
         patch: h.axiosPatch,
         interceptors: { response: { use: vi.fn() } }
@@ -156,6 +158,7 @@ beforeEach(() => {
   h.getControledMihomoConfig.mockReset().mockResolvedValue({ 'log-level': 'info' })
   h.clearTailscaleAuthNotifications.mockReset()
   h.generateProfile.mockReset().mockResolvedValue({ profileId: 'A', dnsGuard: undefined })
+  h.axiosGet.mockReset()
   h.axiosPut.mockReset().mockResolvedValue(undefined)
   h.axiosPatch.mockReset().mockResolvedValue(undefined)
   h.needsCoreRestartForTun.mockReset().mockResolvedValue(false)
@@ -167,6 +170,21 @@ afterEach(async () => {
   const { stopMihomoLogs } = await import('./mihomoApi')
   stopMihomoLogs()
   setProcessCoreLogAttached(false)
+})
+
+it('requests keep-fixed only for group delay tests', async () => {
+  const { mihomoGroupDelay, mihomoProxyDelay } = await import('./mihomoApi')
+  const url = 'https://example.test/delay'
+
+  await mihomoGroupDelay('Auto Test', url)
+  expect(h.axiosGet).toHaveBeenCalledWith('/group/Auto%20Test/delay', {
+    params: { url, timeout: 5000, 'keep-fixed': true }
+  })
+
+  await mihomoProxyDelay('Node', url)
+  expect(h.axiosGet).toHaveBeenCalledWith('/proxies/Node/delay', {
+    params: { url, timeout: 5000 }
+  })
 })
 
 describe('stream sockets', () => {
