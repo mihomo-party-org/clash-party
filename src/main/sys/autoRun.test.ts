@@ -244,8 +244,22 @@ describe('enableAutoRun on Windows', () => {
     )
   })
 
-  it('falls back to the registry when UAC is declined and the task starts another copy', async () => {
+  it.each([OLD_EXE, 'D:\\??\\Clash Party.exe'])(
+    'does not start two copies when UAC is declined and the task starts %s',
+    async (program) => {
+      mockWindows(CURRENT_TASK.replace(EXE, program), false, true)
+      mocks.existsSync.mockImplementation((file: string) => file === OLD_EXE)
+      mocks.checkAdminPrivileges.mockResolvedValue(false)
+      const { enableAutoRun } = await import('./autoRun')
+
+      await expect(enableAutoRun()).rejects.toThrow()
+      expect(mocks.execFile.mock.calls.some((call) => call[1][0] === 'add')).toBe(false)
+    }
+  )
+
+  it('falls back to the registry when UAC is declined and the other copy is gone', async () => {
     mockWindows(CURRENT_TASK.replace(EXE, OLD_EXE), false, true)
+    mocks.existsSync.mockReturnValue(false)
     mocks.checkAdminPrivileges.mockResolvedValue(false)
     const { enableAutoRun } = await import('./autoRun')
 

@@ -83,6 +83,7 @@
   "settings.lightMode": "الوضع الفاتح",
   "settings.autoStart": "التشغيل التلقائي",
   "settings.autoStart.permissions": "جارٍ إعداد المهام المجدولة بصلاحيات المسؤول، يُرجى النقر على «نعم» في نافذة UAC...",
+  "settings.autoStart.otherCopy": "لم يتم منح صلاحيات المسؤول، لذا لا تزال مهمة بدء التشغيل الحالية تشغّل نسخة أخرى: {{program}}. فعّل التشغيل التلقائي مرة أخرى وانقر على «نعم» في نافذة UAC.",
   "settings.autoUpdateProfileOnStart": "تحديث الاشتراكات عند بدء التشغيل",
   "settings.autoCheckUpdate": "التحقق من التحديثات تلقائيًا",
   "settings.silentUpdate": "التحديث الصامت",

@@ -83,6 +83,7 @@
   "settings.lightMode": "淺色模式",
   "settings.autoStart": "開機自啟",
   "settings.autoStart.permissions": "正在以管理員權限配置計畫任務，請在 UAC 對話框中點擊'是'...",
+  "settings.autoStart.otherCopy": "未取得管理員權限，現有的開機任務仍會啟動另一個程式：{{program}}。請重新開啟開機自啟，並在 UAC 對話框中點擊「是」。",
   "settings.autoUpdateProfileOnStart": "啟動時更新訂閱",
   "settings.autoCheckUpdate": "自動檢查更新",
   "settings.silentUpdate": "靜默更新",

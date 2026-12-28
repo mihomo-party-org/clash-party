@@ -5,6 +5,7 @@ import { existsSync } from 'fs'
 import { promisify } from 'util'
 import path from 'path'
 import { app } from 'electron'
+import i18next from 'i18next'
 import { dataDir, exePath, homeDir } from '../utils/dirs'
 import { managerLogger } from '../utils/logger'
 import { checkAdminPrivileges } from '../core/admin'
@@ -84,8 +85,18 @@ function startsCurrentApp(command: string): boolean {
   return new RegExp(`^"?${pattern}"?$`, 'is').test(command.trim())
 }
 
+// 旧程序确定已不存在时，残留的任务不会启动任何东西。路径乱码时无法确认，按仍存在处理
+function isProgramMissing(program: string): boolean {
+  return /^[\x20-\x7e]+$/.test(program) && !program.includes('?') && !existsSync(program)
+}
+
+interface AutoRunTask {
+  state: 'none' | 'legacy' | 'other' | 'current'
+  program: string
+}
+
 // 查询开机任务：不存在、旧版（启动的是失效的旧程序）、启动其他位置的程序（旧安装目录、另一份便携版）或当前程序
-async function queryAutoRunTask(): Promise<'none' | 'legacy' | 'other' | 'current'> {
+async function queryAutoRunTask(): Promise<AutoRunTask> {
   try {
     const { stdout } = await promisify(exec)(
       `chcp 437 && %SystemRoot%\\System32\\schtasks.exe /query /tn "${appName}" /xml`,
@@ -93,11 +104,12 @@ async function queryAutoRunTask(): Promise<'none' | 'legacy' | 'other' | 'curren
     )
     // 输出可能是 UTF-16，去掉空字符后再查找
     const xml = stdout.replace(/\0/g, '')
-    if (xml.includes(legacyRunnerName)) return 'legacy'
-    const command = xml.match(/<Command>(.*?)<\/Command>/s)?.[1]
-    return command !== undefined && startsCurrentApp(command) ? 'current' : 'other'
+    const command = xml.match(/<Command>(.*?)<\/Command>/s)?.[1] ?? ''
+    const program = command.trim().replace(/^"|"$/g, '')
+    if (xml.includes(legacyRunnerName)) return { state: 'legacy', program }
+    return { state: startsCurrentApp(command) ? 'current' : 'other', program }
   } catch {
-    return 'none'
+    return { state: 'none', program: '' }
   }
 }
 
@@ -111,7 +123,7 @@ export async function cleanupLegacyAutoRun(): Promise<void> {
   if (runners.length === 0) return
 
   try {
-    if ((await queryAutoRunTask()) === 'legacy' && (await checkAdminPrivileges())) {
+    if ((await queryAutoRunTask()).state === 'legacy' && (await checkAdminPrivileges())) {
       await enableAutoRun()
     }
   } catch (error) {
@@ -132,7 +144,7 @@ export async function checkAutoRun(): Promise<boolean> {
   if (process.platform === 'win32') {
     const execFilePromise = promisify(execFile)
     // 先检查任务计划程序；启动的不是当前程序时不算已开启
-    if ((await queryAutoRunTask()) === 'current') {
+    if ((await queryAutoRunTask()).state === 'current') {
       return true
     }
 
@@ -197,9 +209,14 @@ export async function enableAutoRun(): Promise<void> {
 
     if (!taskCreated) {
       // 拒绝 UAC 时原来的任务仍在，不能当作创建成功，否则会跳过注册表备用方案
-      taskCreated = (await queryAutoRunTask()) === 'current'
+      const { state, program } = await queryAutoRunTask()
+      taskCreated = state === 'current'
       if (!taskCreated) {
         await managerLogger.warn('Scheduled task creation may have failed or been rejected')
+        // 普通权限删不掉管理员创建的任务，再写注册表会在登录时同时启动两个程序
+        if (state === 'other' && !isProgramMissing(program)) {
+          throw new Error(i18next.t('settings.autoStart.otherCopy', { program }))
+        }
       }
     }
 

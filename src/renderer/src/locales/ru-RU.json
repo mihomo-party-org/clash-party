@@ -82,6 +82,7 @@
   "settings.darkMode": "Тёмная тема",
   "settings.lightMode": "Светлая тема",
   "settings.autoStart": "Автозапуск",
+  "settings.autoStart.otherCopy": "Права администратора не предоставлены, поэтому существующая задача автозапуска по-прежнему запускает другую копию: {{program}}. Включите автозапуск снова и нажмите «Да» в окне UAC.",
   "settings.autoUpdateProfileOnStart": "Обновлять подписки при запуске",
   "settings.autoCheckUpdate": "Автоматическая проверка обновлений",
   "settings.silentUpdate": "Тихое обновление",

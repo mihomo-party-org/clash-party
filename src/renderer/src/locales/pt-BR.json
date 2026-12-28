@@ -83,6 +83,7 @@
   "settings.lightMode": "Modo claro",
   "settings.autoStart": "Iniciar com o sistema",
   "settings.autoStart.permissions": "Configurando tarefas agendadas com privilégios de administrador, clique em 'Sim' na janela do UAC...",
+  "settings.autoStart.otherCopy": "A permissão de administrador não foi concedida, então a tarefa de inicialização existente ainda inicia outra cópia: {{program}}. Ative a inicialização com o sistema novamente e clique em 'Sim' na janela do UAC.",
   "settings.autoUpdateProfileOnStart": "Atualizar assinaturas ao iniciar",
   "settings.autoCheckUpdate": "Verificar atualizações automaticamente",
   "settings.silentUpdate": "Atualização silenciosa",

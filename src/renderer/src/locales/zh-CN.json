@@ -83,6 +83,7 @@
   "settings.lightMode": "浅色模式",
   "settings.autoStart": "开机自启",
   "settings.autoStart.permissions": "正在以管理员权限配置计划任务，请在 UAC 对话框中点击'是'...",
+  "settings.autoStart.otherCopy": "未获得管理员权限，现有的开机任务仍会启动另一个程序：{{program}}。请重新开启开机自启，并在 UAC 对话框中点击“是”。",
   "settings.autoUpdateProfileOnStart": "启动时更新订阅",
   "settings.autoCheckUpdate": "自动检查更新",
   "settings.silentUpdate": "静默更新",

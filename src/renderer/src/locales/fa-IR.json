@@ -80,6 +80,7 @@
   "settings.darkMode": "حالت تاریک",
   "settings.lightMode": "حالت روشن",
   "settings.autoStart": "اجرای خودکار در شروع سیستم",
+  "settings.autoStart.otherCopy": "دسترسی مدیر داده نشد، بنابراین وظیفهٔ راه‌اندازی موجود همچنان نسخهٔ دیگری را اجرا می‌کند: {{program}}. اجرای خودکار را دوباره روشن کنید و در پنجرهٔ UAC روی «بله» کلیک کنید.",
   "settings.autoUpdateProfileOnStart": "به‌روزرسانی اشتراک‌ها هنگام اجرا",
   "settings.autoCheckUpdate": "بررسی خودکار به‌روزرسانی",
   "settings.silentUpdate": "به‌روزرسانی بی‌صدا",
