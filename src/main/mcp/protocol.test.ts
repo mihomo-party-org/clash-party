@@ -239,6 +239,25 @@ describe('explicit MCP tools and security boundary', () => {
     ).toBe(true)
   })
 
+  it('advertises only patterns that strict JSON Schema validators accept', async () => {
+    const client = await connect()
+    const { tools } = await client.listTools()
+    const patterns: string[] = []
+    JSON.stringify(tools, (key, value) => {
+      if (key === 'pattern' && typeof value === 'string') patterns.push(value)
+      return value
+    })
+    expect(patterns.length).toBeGreaterThan(0)
+    const invalid = [...new Set(patterns)].filter((pattern) => {
+      try {
+        return !['', 'u', 'v'].every((flags) => new RegExp(pattern, flags))
+      } catch {
+        return true
+      }
+    })
+    expect(invalid).toEqual([])
+  })
+
   it('returns only allowlisted state/profile/provider fields in text AND structured content', async () => {
     const client = await connect()
     for (const [tool, args] of [
