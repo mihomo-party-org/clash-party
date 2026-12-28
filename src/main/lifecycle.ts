@@ -205,9 +205,16 @@ export function setupAppLifecycle(): void {
     app.exit()
   })
 
-  powerMonitor.on('shutdown', async () => {
-    await cleanupBeforeExit()
-    app.exit()
+  // Electron types omit the shutdown event argument documented by powerMonitor.
+  powerMonitor.on('shutdown', async (event?: Electron.Event) => {
+    // Request the delay before yielding so macOS can keep network services
+    // available while the helper clears the system proxy.
+    if (process.platform === 'darwin') event?.preventDefault()
+    try {
+      await cleanupBeforeExit()
+    } finally {
+      app.exit()
+    }
   })
 
   // 唤醒后的恢复统一由 sys/resume.ts 的 initResumeRecovery() 处理：等网络回来后
