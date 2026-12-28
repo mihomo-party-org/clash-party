@@ -582,6 +582,32 @@ describe('subscription refresh and settings saved meanwhile (#2365)', () => {
   })
 })
 
+describe('empty entries left in profile.yaml (#1484)', () => {
+  const withEmptyEntries =
+    'current: remote\nitems:\n  - null\n  - id: remote\n    type: remote\n    name: Remote\n  -\n'
+
+  it('are skipped when the config is read', async () => {
+    writeFileSync(join(testDir, 'profile.yaml'), withEmptyEntries)
+
+    expect((await getProfileConfig(true)).items.map((item) => item.id)).toEqual(['remote'])
+    expect((await getProfileItem('remote'))?.name).toBe('Remote')
+  })
+
+  it('are dropped from the file by the next update', async () => {
+    writeFileSync(join(testDir, 'profile.yaml'), withEmptyEntries)
+
+    await updateProfileConfig((config) => {
+      const item = config.items.find((i) => i.id === 'remote')
+      if (item) item.name = 'Renamed'
+      return config
+    })
+
+    const saved = readFileSync(join(testDir, 'profile.yaml'), 'utf-8')
+    expect(saved).toContain('Renamed')
+    expect(saved).not.toContain('null')
+  })
+})
+
 describe('subscription TLS', () => {
   it.each([false, true])(
     'offers hybrid and classic groups for metadata and downloads (proxy: %s)',

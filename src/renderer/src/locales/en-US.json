@@ -83,6 +83,7 @@
   "settings.lightMode": "Light Mode",
   "settings.autoStart": "Auto Start",
   "settings.autoStart.permissions": "Configuring scheduled tasks with administrator privileges, please click 'Yes' in the UAC dialog...",
+  "settings.autoStart.otherCopy": "Administrator permission was not granted, so the existing startup task still starts another copy: {{program}}. Turn on Auto Start again and click 'Yes' in the UAC dialog.",
   "settings.autoUpdateProfileOnStart": "Update Subscriptions on Startup",
   "settings.autoCheckUpdate": "Auto Check Update",
   "settings.silentUpdate": "Silent Update",

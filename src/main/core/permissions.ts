@@ -639,7 +639,10 @@ export async function checkAdminRestartForTun(restartCore: () => Promise<void>):
 
           const autoRunEnabled = await checkAutoRun()
           if (autoRunEnabled) {
-            await enableAutoRun()
+            // 更新开机任务失败不应影响内核重启
+            await enableAutoRun().catch((error) =>
+              managerLogger.warn('Failed to update auto-run after admin restart', error)
+            )
           }
 
           await restartCore()
