@@ -97,28 +97,34 @@ async function getWindowsSSID(): Promise<string | undefined> {
   return text.match(/^[ \t]*SSID[ \t]*:[ \t]*(\S[^\r\n]*)$/m)?.[1]?.trimEnd()
 }
 
-async function getMacosSSID(): Promise<string | undefined> {
+interface SSIDProbe {
+  ssid?: string
+  redacted?: boolean
+}
+
+async function getMacosSSID(): Promise<SSIDProbe> {
   if (!macWifiDevice) {
     const ports = await runCommand('networksetup', ['-listallhardwareports'])
     macWifiDevice = ports.match(
       /^[ \t]*Hardware Port:[ \t]*(?:Wi-Fi|AirPort)[ \t]*\r?\n[ \t]*Device:[ \t]*(\S+)/im
     )?.[1]
-    if (!macWifiDevice) return undefined
+    if (!macWifiDevice) return {}
   }
 
   const summary = await runCommand('ipconfig', ['getsummary', macWifiDevice])
   if (summary) {
     const link = summary.match(/^[ \t]*LinkStatusActive[ \t]*:[ \t]*(\S+)/m)?.[1]
-    if (link?.toUpperCase() === 'FALSE') return undefined
+    if (link?.toUpperCase() === 'FALSE') return {}
     const ssid = summary.match(/^[ \t]*SSID[ \t]*:[ \t]*(\S[^\r\n]*?)[ \t]*$/m)?.[1]
-    if (ssid) return ssid.toLowerCase() === '<redacted>' ? undefined : ssid
+    if (ssid) return ssid.toLowerCase() === '<redacted>' ? { redacted: true } : { ssid }
   }
 
   // macOS 13 及更早版本的 ipconfig getsummary 不含 SSID 字段，回退查询 networksetup
   const out = await runCommand('networksetup', ['-getairportnetwork', macWifiDevice])
   if (!summary && !out) macWifiDevice = undefined
   const ssid = out.match(/^Current (?:Wi-Fi|AirPort) Network:[ \t]*(\S[^\r\n]*?)[ \t]*$/im)?.[1]
-  return ssid && ssid.toLowerCase() !== '<redacted>' ? ssid : undefined
+  if (!ssid) return {}
+  return ssid.toLowerCase() === '<redacted>' ? { redacted: true } : { ssid }
 }
 
 function decodeHexEscapes(raw: string): string {
@@ -222,11 +228,15 @@ async function getLinuxSSID(): Promise<string | undefined> {
   return undefined
 }
 
-export async function getCurrentSSID(): Promise<string | undefined> {
-  if (process.platform === 'win32') return getWindowsSSID()
-  if (process.platform === 'linux') return getLinuxSSID()
+async function probeCurrentSSID(): Promise<SSIDProbe> {
+  if (process.platform === 'win32') return { ssid: await getWindowsSSID() }
+  if (process.platform === 'linux') return { ssid: await getLinuxSSID() }
   if (process.platform === 'darwin') return getMacosSSID()
-  return undefined
+  return {}
+}
+
+export async function getCurrentSSID(): Promise<string | undefined> {
+  return (await probeCurrentSSID()).ssid
 }
 
 // 用物理网卡地址指纹跳过未变化时的轮询（避免 Win11 netsh 触发定位图标闪烁），并忽略 TUN 虚拟网卡抖动
@@ -380,8 +390,16 @@ async function checkSSID(session: number): Promise<void> {
     lastNetworkFingerprint = fingerprint
     lastSSIDProbeAt = now
 
-    const currentSSID = await getCurrentSSID()
-    if (session !== sessionId || currentSSID === lastSSID) return
+    const probe = await probeCurrentSSID()
+    if (session !== sessionId) return
+    if (probe.redacted) {
+      ssidLogger.warn('Wi-Fi SSID is redacted by the OS; keeping current mode and pause state')
+      clearSSIDRetry()
+      ssidRetryCount = MAX_SSID_SWITCH_RETRIES
+      return
+    }
+    const currentSSID = probe.ssid
+    if (currentSSID === lastSSID) return
 
     const onPauseSSID = currentSSID !== undefined && pauseSSID.includes(currentSSID)
     const wasPaused = pausedBySSID || Boolean(lastSSID && pauseSSID.includes(lastSSID))

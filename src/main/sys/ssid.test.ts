@@ -589,4 +589,61 @@ describe('SSID orchestration and state transitions', () => {
     await moveTo('Airport')
     expect(h.currentProfile).toBe('default')
   })
+
+  it('keeps pausedBySSID and direct mode when macOS redacts SSID, then restores on network change', async () => {
+    setPlatform('darwin')
+    stopSSIDCheck()
+    h.config = { pauseSSID: ['Home'], pausedBySSID: true }
+    h.mode = 'direct'
+    let ipconfigCalls = 0
+    let redacted = true
+    h.customExec = (file) => {
+      if (file === 'networksetup') return 'Hardware Port: Wi-Fi\nDevice: en0\n'
+      ipconfigCalls++
+      const ssid = redacted ? '<redacted>' : 'Office'
+      return `LinkStatusActive : TRUE\n  SSID : ${ssid}\n`
+    }
+
+    await startSSIDCheck()
+    expect(h.patchMihomoConfig).not.toHaveBeenCalled()
+    expect(h.patchControledMihomoConfig).not.toHaveBeenCalled()
+    expect(h.config.pausedBySSID).toBe(true)
+    expect(h.warn).toHaveBeenCalledTimes(1)
+    expect(ipconfigCalls).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(15000 * 3)
+    expect(ipconfigCalls).toBe(1)
+    expect(h.warn).toHaveBeenCalledTimes(1)
+
+    redacted = false
+    h.networkId++
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(modeCalls()).toEqual(['rule'])
+    expect(h.config.pausedBySSID).toBeUndefined()
+  })
+
+  it('keeps mapped profile when macOS redacts SSID', async () => {
+    setPlatform('darwin')
+    stopSSIDCheck()
+    h.config = { ssidProfileMap: { Office: 'work' }, ssidProfileRestore: true }
+    h.ssid = 'Office'
+    h.currentProfile = 'default'
+    let redacted = false
+    h.customExec = (file) => {
+      if (file === 'networksetup') return 'Hardware Port: Wi-Fi\nDevice: en0\n'
+      const ssid = redacted ? '<redacted>' : 'Office'
+      return `LinkStatusActive : TRUE\n  SSID : ${ssid}\n`
+    }
+
+    await startSSIDCheck()
+    expect(h.currentProfile).toBe('work')
+    h.changeCurrentProfile.mockClear()
+
+    redacted = true
+    h.networkId++
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(h.changeCurrentProfile).not.toHaveBeenCalled()
+    expect(h.currentProfile).toBe('work')
+    expect(h.warn).toHaveBeenCalledTimes(1)
+  })
 })
