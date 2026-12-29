@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   setPublicDNS: vi.fn(),
   recoverDNS: vi.fn(),
   patchMihomoConfig: vi.fn(),
+  mihomoHotReloadConfig: vi.fn(),
   scheduleProfileRegeneration: vi.fn()
 }))
 
@@ -24,6 +25,7 @@ vi.mock('../core/factory', () => ({
 }))
 vi.mock('../core/mihomoApi', () => ({
   patchMihomoConfig: mocks.patchMihomoConfig,
+  mihomoHotReloadConfig: mocks.mihomoHotReloadConfig,
   startMihomoLogs: vi.fn()
 }))
 vi.mock('../core/dns', () => ({
@@ -36,10 +38,10 @@ vi.mock('./app', () => ({
   patchAppConfig: vi.fn()
 }))
 
-async function loadConfig(tunEnabled: boolean) {
+async function loadConfig(tunEnabled: boolean, dnsEnabled = true) {
   writeFileSync(
     join(testDir, 'mihomo.yaml'),
-    `tun:\n  enable: ${tunEnabled}\ndns:\n  enable: true\n`
+    `tun:\n  enable: ${tunEnabled}\ndns:\n  enable: ${dnsEnabled}\n`
   )
   const mod = await import('./controledMihomo')
   await mod.getControledMihomoConfig(true)
@@ -53,6 +55,7 @@ beforeEach(() => {
   mocks.setPublicDNS.mockResolvedValue(undefined)
   mocks.recoverDNS.mockResolvedValue(undefined)
   mocks.patchMihomoConfig.mockResolvedValue(undefined)
+  mocks.mihomoHotReloadConfig.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -127,5 +130,50 @@ describe('system DNS follows the TUN switch (#2249)', () => {
     mocks.patchMihomoConfig.mockResolvedValueOnce(true)
     await patchControledMihomoConfig({ tun: { enable: false } })
     expect(mocks.scheduleProfileRegeneration).not.toHaveBeenCalled()
+  })
+})
+
+describe('DNS enable changes hot reload config (#2329)', () => {
+  it('hot reloads after enabling DNS instead of scheduling regeneration', async () => {
+    const { patchControledMihomoConfig } = await loadConfig(false, false)
+
+    await patchControledMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+
+    expect(mocks.mihomoHotReloadConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.scheduleProfileRegeneration).not.toHaveBeenCalled()
+  })
+
+  it('keeps profile regeneration when DNS was already enabled', async () => {
+    const { patchControledMihomoConfig } = await loadConfig(true, true)
+
+    await patchControledMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+
+    expect(mocks.mihomoHotReloadConfig).not.toHaveBeenCalled()
+    expect(mocks.scheduleProfileRegeneration).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not hot reload when the core restarted or hot patch is skipped', async () => {
+    const { patchControledMihomoConfig } = await loadConfig(false, false)
+
+    mocks.patchMihomoConfig.mockResolvedValueOnce(true)
+    await patchControledMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+    expect(mocks.mihomoHotReloadConfig).not.toHaveBeenCalled()
+    expect(mocks.scheduleProfileRegeneration).not.toHaveBeenCalled()
+
+    mocks.scheduleProfileRegeneration.mockClear()
+    await patchControledMihomoConfig({ dns: { enable: false } }, { skipHotPatch: true })
+    expect(mocks.patchMihomoConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.mihomoHotReloadConfig).not.toHaveBeenCalled()
+    expect(mocks.scheduleProfileRegeneration).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to profile regeneration when DNS hot reload fails', async () => {
+    const { patchControledMihomoConfig } = await loadConfig(false, false)
+
+    mocks.mihomoHotReloadConfig.mockRejectedValueOnce(new Error('hot reload failed'))
+    await patchControledMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+
+    expect(mocks.mihomoHotReloadConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.scheduleProfileRegeneration).toHaveBeenCalledTimes(1)
   })
 })

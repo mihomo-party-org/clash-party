@@ -3,7 +3,7 @@ import { existsSync } from 'fs'
 import { controledMihomoConfigPath } from '../utils/dirs'
 import { parse, stringify } from '../utils/yaml'
 import { scheduleProfileRegeneration } from '../core/factory'
-import { patchMihomoConfig, startMihomoLogs } from '../core/mihomoApi'
+import { mihomoHotReloadConfig, patchMihomoConfig, startMihomoLogs } from '../core/mihomoApi'
 import { defaultControledMihomoConfig } from '../utils/template'
 import { deepMerge } from '../utils/merge'
 import { createLogger } from '../utils/logger'
@@ -123,6 +123,7 @@ export async function patchControledMihomoConfig(
     }
 
     const wasTunEnabled = nextConfig.tun?.enable === true
+    const wasDnsEnabled = nextConfig.dns?.enable === true
 
     if (nextPatch.hosts) {
       nextConfig.hosts = nextPatch.hosts
@@ -169,7 +170,20 @@ export async function patchControledMihomoConfig(
       }
     }
     if (!restarted) {
-      scheduleProfileRegeneration()
+      if (
+        !options.skipHotPatch &&
+        nextPatch.dns?.enable !== undefined &&
+        nextConfig.dns?.enable !== wasDnsEnabled
+      ) {
+        try {
+          await mihomoHotReloadConfig()
+        } catch (error) {
+          controledMihomoLogger.warn('Failed to hot reload after DNS enable change', error)
+          scheduleProfileRegeneration()
+        }
+      } else {
+        scheduleProfileRegeneration()
+      }
     }
 
     // 与核心启停一致：开启时按设置改为公共 DNS，关闭时总是恢复（没有改过时 recoverDNS 什么也不做）
