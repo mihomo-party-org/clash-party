@@ -19,17 +19,14 @@ import { AgentImportError, updateClaudeConfig, updateCodexConfig } from './agent
 
 const native = vi.hoisted(() => ({
   getPath: vi.fn(),
-  showMessageBox: vi.fn(),
   openExternal: vi.fn(),
   getAppConfig: vi.fn()
 }))
 vi.mock('electron', () => ({
   app: { getPath: native.getPath },
-  dialog: { showMessageBox: native.showMessageBox },
   shell: { openExternal: native.openExternal }
 }))
 vi.mock('../config/app', () => ({ getAppConfig: native.getAppConfig }))
-vi.mock('../../shared/i18n', () => ({ default: { t: (key: string) => key } }))
 
 const connection = {
   url: 'http://127.0.0.1:28765/mcp',
@@ -154,7 +151,6 @@ describe('Agent import boundaries', () => {
     vi.stubEnv('CODEX_HOME', '')
     vi.stubEnv('CLAUDE_CONFIG_DIR', '')
     native.getPath.mockReturnValue(home)
-    native.showMessageBox.mockResolvedValue({ response: 1 })
     native.openExternal.mockResolvedValue(undefined)
     config = { mcpEnabled: true, mcpPort: 28765, mcpToken: 'test-private-token' } as IAppConfig
     native.getAppConfig.mockImplementation(async () => ({ ...config }))
@@ -192,7 +188,6 @@ describe('Agent import boundaries', () => {
       code: patch.mcpEnabled === false ? 'disabled' : 'invalidConnection'
     })
     expect(native.openExternal).not.toHaveBeenCalled()
-    expect(native.showMessageBox).not.toHaveBeenCalled()
   })
 
   it('opens the exact Cursor protocol using encoded JSON configuration', async () => {
@@ -205,7 +200,6 @@ describe('Agent import boundaries', () => {
     const encoded = url.searchParams.get('config')
     expect(encoded).toBeTruthy()
     expect(JSON.parse(Buffer.from(encoded ?? '', 'base64').toString())).toEqual(connection)
-    expect(native.showMessageBox).not.toHaveBeenCalled()
   })
 
   it('opens VS Code with an HTTP server definition', async () => {
@@ -226,31 +220,20 @@ describe('Agent import boundaries', () => {
     expect(await importMcpAgent('vscode')).toEqual({ status: 'error', code: 'openFailed' })
   })
 
-  it.each(['codex', 'claude-code'] as const)(
-    'creates private %s user config only after local confirmation',
-    async (agent) => {
-      const file =
-        agent === 'codex' ? join(home, '.codex', 'config.toml') : join(home, '.claude.json')
-      native.showMessageBox.mockImplementation(async (options) => {
-        expect(options.detail).toBe(file)
-        expect(options.defaultId).toBe(0)
-        expect(options.cancelId).toBe(0)
-        expect(JSON.stringify(options)).not.toContain('test-private-token')
-        await expect(lstat(file)).rejects.toMatchObject({ code: 'ENOENT' })
-        return { response: 1 }
+  it.each(['codex', 'claude-code'] as const)('creates private %s user config', async (agent) => {
+    const file =
+      agent === 'codex' ? join(home, '.codex', 'config.toml') : join(home, '.claude.json')
+    expect(await importMcpAgent(agent)).toEqual({ status: 'imported' })
+    const text = await readFile(file, 'utf8')
+    if (agent === 'codex') {
+      expect(parseCodex(text).mcp_servers).toEqual({ 'clash-party': codexEntry })
+    } else {
+      expect(JSON.parse(text).mcpServers).toEqual({
+        'clash-party': { type: 'http', ...connection }
       })
-      expect(await importMcpAgent(agent)).toEqual({ status: 'imported' })
-      const text = await readFile(file, 'utf8')
-      if (agent === 'codex') {
-        expect(parseCodex(text).mcp_servers).toEqual({ 'clash-party': codexEntry })
-      } else {
-        expect(JSON.parse(text).mcpServers).toEqual({
-          'clash-party': { type: 'http', ...connection }
-        })
-      }
-      if (process.platform !== 'win32') expect((await lstat(file)).mode & 0o777).toBe(0o600)
     }
-  )
+    if (process.platform !== 'win32') expect((await lstat(file)).mode & 0o777).toBe(0o600)
+  })
 
   it('honors native config directory overrides', async () => {
     const codex = join(home, 'custom-codex')
@@ -268,36 +251,22 @@ describe('Agent import boundaries', () => {
     expect(await importMcpAgent('codex')).toEqual({ status: 'error', code: 'unsafeFile' })
   })
 
-  it('cancellation creates neither file nor directory', async () => {
-    native.showMessageBox.mockResolvedValue({ response: 0 })
-    expect(await importMcpAgent('codex')).toEqual({ status: 'cancelled' })
-    await expect(lstat(join(home, '.codex'))).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
-  it('fails closed with a specific error when the local confirmation cannot be shown', async () => {
-    native.showMessageBox.mockRejectedValue(new Error('Native error with test-private-token'))
-    expect(await importMcpAgent('codex')).toEqual({
-      status: 'error',
-      code: 'confirmationFailed'
-    })
-    await expect(lstat(join(home, '.codex'))).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
   it('preserves malformed configs and never exposes their contents', async () => {
     const file = join(home, '.claude.json')
     const invalid = '{private-account-secret'
     await writeFile(file, invalid)
     expect(await importMcpAgent('claude-code')).toEqual({ status: 'error', code: 'invalidConfig' })
     expect(await readFile(file, 'utf8')).toBe(invalid)
-    expect(native.showMessageBox).not.toHaveBeenCalled()
   })
 
-  it('refuses to overwrite a config changed while the confirmation was open', async () => {
+  it('refuses to overwrite a config changed during the import', async () => {
     const file = join(home, '.claude.json')
     await writeFile(file, '{"account":1}')
-    native.showMessageBox.mockImplementation(async () => {
-      await writeFile(file, '{"account":2}')
-      return { response: 1 }
+    let calls = 0
+    native.getAppConfig.mockImplementation(async () => {
+      calls += 1
+      if (calls === 2) await writeFile(file, '{"account":2}')
+      return { ...config }
     })
     expect(await importMcpAgent('claude-code')).toEqual({ status: 'error', code: 'configChanged' })
     expect(await readFile(file, 'utf8')).toBe('{"account":2}')
@@ -305,20 +274,24 @@ describe('Agent import boundaries', () => {
 
   it('does not overwrite a newly created config', async () => {
     const file = join(home, '.claude.json')
-    native.showMessageBox.mockImplementation(async () => {
-      await writeFile(file, '{"account":"new"}')
-      return { response: 1 }
+    let calls = 0
+    native.getAppConfig.mockImplementation(async () => {
+      calls += 1
+      if (calls === 2) await writeFile(file, '{"account":"new"}')
+      return { ...config }
     })
     expect(await importMcpAgent('claude-code')).toEqual({ status: 'error', code: 'configChanged' })
     expect(await readFile(file, 'utf8')).toBe('{"account":"new"}')
   })
 
   it.each([{ mcpToken: 'rotated' }, { mcpPort: 30000 }, { mcpEnabled: false }])(
-    'rechecks connection and permission after confirmation: %o',
+    'rechecks connection and permission before writing: %o',
     async (patch) => {
-      native.showMessageBox.mockImplementation(async () => {
-        Object.assign(config, patch)
-        return { response: 1 }
+      let calls = 0
+      native.getAppConfig.mockImplementation(async () => {
+        calls += 1
+        if (calls === 2) Object.assign(config, patch)
+        return { ...config }
       })
       expect(await importMcpAgent('codex')).toEqual({
         status: 'error',
@@ -346,7 +319,6 @@ describe('Agent import boundaries', () => {
       }
       expect(await importMcpAgent('claude-code')).toEqual({ status: 'error', code: 'unsafeFile' })
       expect(await readFile(original, 'utf8')).toBe('{}')
-      expect(native.showMessageBox).not.toHaveBeenCalled()
     }
   )
 

@@ -2,8 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { link, lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
-import { app, dialog, shell } from 'electron'
-import i18next from '../../shared/i18n'
+import { app, shell } from 'electron'
 import { mcpAgents, type McpAgent, type McpAgentImportResult } from '../../shared/mcp-agents'
 import { getAppConfig } from '../config/app'
 import { WriteQueue } from '../utils/safeFile'
@@ -141,26 +140,7 @@ export async function importMcpAgent(agent: McpAgent): Promise<McpAgentImportRes
       if (Buffer.byteLength(after, 'utf8') > maxConfigBytes) {
         throw new AgentImportError('unsafeFile')
       }
-      let response: number
-      try {
-        const approval = await dialog.showMessageBox({
-          type: 'question',
-          title: i18next.t('settings.mcp.importTitle'),
-          message: i18next.t('settings.mcp.importConfirm', {
-            agent: agent === 'codex' ? 'Codex' : 'Claude Code'
-          }),
-          detail: file,
-          buttons: [i18next.t('common.cancel'), i18next.t('common.confirm')],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true
-        })
-        response = approval.response
-      } catch {
-        throw new AgentImportError('confirmationFailed')
-      }
-      if (response !== 1) return { status: 'cancelled' }
-      // A settings change while the approval was open invalidates this import.
+      // A settings change while the config was being prepared invalidates this import.
       const current = connectionFromConfig(await getAppConfig())
       if (JSON.stringify(current) !== JSON.stringify(connection)) {
         throw new AgentImportError('configChanged')
