@@ -25,6 +25,9 @@ const DOMAIN_KEYWORD_PATTERN = /^[a-zA-Z0-9._-]+$/
 const DOMAIN_WILDCARD_PATTERN = /^[a-zA-Z0-9.*?-]+$/
 const WINDOWS_PATH_PATTERN = /^[a-zA-Z]:[\\/].+/
 const UNIX_PATH_PATTERN = /^\/.+/
+// A leading "!" negates the match; GEOSITE names can also hold "!" and end with "@attribute"
+const GEOSITE_PATTERN = /^!?[\w-][\w!-]*(@[\w!-]+)*$/
+const GEOIP_PATTERN = /^!?[\w-]+$/
 const ANDROID_PACKAGE_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/i
 
 const isValidRegex: BooleanValidator = (value) => {
@@ -52,6 +55,16 @@ const integerValidator =
   (min: number, max: number): BooleanValidator =>
   (value) =>
     validator.isInt(value, { min, max })
+
+// The core takes single numbers and ranges, joined with "/", such as 80/443/8000-9000
+const integerRangesValidator = (min: number, max: number): BooleanValidator => {
+  const isInRange = integerValidator(min, max)
+  return (value) =>
+    value.split('/').every((part) => {
+      const [start, end = start, ...rest] = part.split('-')
+      return rest.length === 0 && isInRange(start) && isInRange(end) && Number(start) <= Number(end)
+    })
+}
 
 export const isValid = (result: ValidationResult): boolean => result.ok
 export const getError = (result: ValidationResult): string | undefined => result.error
@@ -85,14 +98,7 @@ export const domainWildcardValidator: BooleanValidator = (value) => {
 
 export const portValidator: BooleanValidator = (value) => validator.isPort(value)
 
-export const portRangeValidator: BooleanValidator = (value) => {
-  const [start, end, ...rest] = value.split('-')
-
-  if (end === undefined) return validator.isPort(start)
-  if (rest.length > 0) return false
-
-  return validator.isPort(start) && validator.isPort(end) && Number(start) <= Number(end)
-}
+export const portRangeValidator = integerRangesValidator(0, 65_535)
 
 export const ipv4CIDRValidator: BooleanValidator = (value) => validator.isIPRange(value, 4)
 export const ipv6CIDRValidator: BooleanValidator = (value) => validator.isIPRange(value, 6)
@@ -126,11 +132,11 @@ export const sysProxyBypassValidator = (
 
 // Rule values
 
-export const geositeValidator: BooleanValidator = (value) => isNamedIdentifier(value)
-export const geoipValidator: BooleanValidator = (value) => isNamedIdentifier(value)
+export const geositeValidator: BooleanValidator = (value) => GEOSITE_PATTERN.test(value)
+export const geoipValidator: BooleanValidator = (value) => GEOIP_PATTERN.test(value)
 export const asnValidator = integerValidator(1, 4_294_967_295)
-export const uidValidator = integerValidator(0, 65_535)
-export const dscpValidator = integerValidator(0, 63)
+export const uidValidator = integerRangesValidator(0, 4_294_967_295)
+export const dscpValidator = integerRangesValidator(0, 63)
 export const networkValidator: BooleanValidator = (value) => NETWORK_TYPES.has(value.toLowerCase())
 
 export const inTypeValidator: BooleanValidator = (value) =>
