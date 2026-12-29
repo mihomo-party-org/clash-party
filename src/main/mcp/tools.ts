@@ -59,7 +59,8 @@ const profileIdSchema = z
   .string()
   .min(1)
   .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/)
+  // eslint-disable-next-line no-useless-escape
+  .regex(/^[a-zA-Z0-9_\-]+$/)
 const pageSchema = {
   offset: z.number().int().min(0).max(100000).default(0),
   limit: z.number().int().min(1).max(200).default(50)

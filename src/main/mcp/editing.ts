@@ -105,7 +105,9 @@ export const nodePatchSchema = z
       .string()
       .min(1)
       .max(253)
-      .regex(/^[a-zA-Z0-9.:[\]_-]+$/)
+      // Published as JSON Schema: strict validators need [, ] and - escaped.
+      // eslint-disable-next-line no-useless-escape
+      .regex(/^[a-zA-Z0-9.:\[\]_\-]+$/)
       .optional(),
     port: z.number().int().min(1).max(65535).optional(),
     udp: z.boolean().optional(),
@@ -235,7 +237,8 @@ export const ruleEditSchema = z
           .string()
           .min(1)
           .max(1024)
-          .regex(/^[^,()\p{Cc}\p{Cf}]+$/u)
+          // eslint-disable-next-line no-useless-escape
+          .regex(/^[^,\(\)\p{Cc}\p{Cf}]+$/u)
           .optional(),
         target: displayNameSchema,
         noResolve: z.boolean().default(false)
