@@ -7,22 +7,37 @@ import {
   ModalFooter,
   ModalHeader
 } from '@heroui/react'
-import { submitSudoPassword } from '@renderer/utils/ipc'
+import { submitUiPrompt } from '@renderer/utils/ipc'
 import React, { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import BaseConfirmModal from './base-confirm-modal'
 
-const SudoPasswordModal: React.FC = () => {
+type ActiveUiPrompt = Exclude<IUiPrompt, { cancelled: true }>
+
+const cancelValue = (kind: IUiPromptPayload['kind']): false | null =>
+  kind === 'confirm' ? false : null
+
+const UiPromptModal: React.FC = () => {
   const { t } = useTranslation()
-  const [prompt, setPrompt] = useState<ISudoPasswordPrompt | null>(null)
+  const [prompt, setPrompt] = useState<ActiveUiPrompt | null>(null)
   const [password, setPassword] = useState('')
-  const promptRef = useRef<ISudoPasswordPrompt | null>(null)
+  const promptRef = useRef<ActiveUiPrompt | null>(null)
 
   useEffect(() => {
-    const unsubscribe = window.electron.ipcRenderer.on('sudoPasswordPrompt', (_event, payload) => {
-      const next = payload as ISudoPasswordPrompt | undefined
+    const unsubscribe = window.electron.ipcRenderer.on('uiPrompt', (_event, payload) => {
+      const next = payload as IUiPrompt | undefined
       if (!next?.requestId) return
-      if (promptRef.current && promptRef.current.requestId !== next.requestId) {
-        void submitSudoPassword(promptRef.current.requestId, null)
+      const current = promptRef.current
+      if (next.cancelled) {
+        if (current?.requestId === next.requestId) {
+          promptRef.current = null
+          setPassword('')
+          setPrompt(null)
+        }
+        return
+      }
+      if (current && current.requestId !== next.requestId) {
+        void submitUiPrompt(current.requestId, cancelValue(current.kind))
       }
       promptRef.current = next
       setPassword('')
@@ -32,22 +47,36 @@ const SudoPasswordModal: React.FC = () => {
     return () => {
       unsubscribe()
       if (promptRef.current) {
-        void submitSudoPassword(promptRef.current.requestId, null)
+        const current = promptRef.current
         promptRef.current = null
+        void submitUiPrompt(current.requestId, cancelValue(current.kind))
       }
     }
   }, [])
 
   if (!prompt) return null
 
-  const settle = (value: string | null): void => {
+  const settle = (value: UiPromptResponse): void => {
     const current = promptRef.current
     promptRef.current = null
     setPassword('')
     setPrompt(null)
-    if (current) {
-      void submitSudoPassword(current.requestId, value)
-    }
+    if (current) void submitUiPrompt(current.requestId, value)
+  }
+
+  if (prompt.kind === 'confirm') {
+    return (
+      <BaseConfirmModal
+        isOpen={true}
+        title={prompt.title}
+        content={prompt.message}
+        detail={prompt.detail}
+        confirmColor="danger"
+        autoFocusCancel
+        onCancel={() => settle(false)}
+        onConfirm={() => settle(true)}
+      />
+    )
   }
 
   return (
@@ -95,4 +124,4 @@ const SudoPasswordModal: React.FC = () => {
   )
 }
 
-export default SudoPasswordModal
+export default UiPromptModal

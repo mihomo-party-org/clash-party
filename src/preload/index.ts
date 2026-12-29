@@ -112,7 +112,7 @@ const validInvokeChannels = [
   'showErrorDialog',
   'getTunElevationStatus',
   'uninstallTunService',
-  'submitSudoPassword',
+  'submitUiPrompt',
   'openUWPTool',
   'setupFirewall',
   'getInterfaces',
@@ -217,7 +217,7 @@ const validListenChannels = [
   'pluginConfigUpdated',
   'openPluginFile',
   'dnsOverrideAutoDisabled',
-  'sudoPasswordPrompt',
+  'uiPrompt',
   'menuBarAppearanceChanged'
 ] as const
 

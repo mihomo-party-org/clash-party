@@ -198,7 +198,7 @@ interface IpcApi {
   showErrorDialog: (title: string, message: string) => Promise<void>
   getTunElevationStatus: () => Promise<ITunElevationStatus>
   uninstallTunService: () => Promise<void>
-  submitSudoPassword: (requestId: string, password: string | null) => Promise<boolean>
+  submitUiPrompt: (requestId: string, value: UiPromptResponse) => Promise<boolean>
   openUWPTool: () => Promise<void>
   setupFirewall: () => Promise<void>
   getInterfaces: () => Promise<Record<string, NetworkInterfaceInfo[]>>
@@ -406,7 +406,7 @@ export const {
   showErrorDialog,
   getTunElevationStatus,
   uninstallTunService,
-  submitSudoPassword,
+  submitUiPrompt,
   openUWPTool,
   setupFirewall,
   getInterfaces,

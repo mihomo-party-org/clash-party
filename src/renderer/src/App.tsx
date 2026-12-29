@@ -19,7 +19,7 @@ import { useTranslation } from 'react-i18next'
 import { DEFAULT_ENABLE_TRAFFIC_LOGGER } from '../../shared/appConfig'
 import SiderItem from './components/sider/sider-item'
 import MihomoIcon from './components/base/mihomo-icon'
-import SudoPasswordModal from './components/base/sudo-password-modal'
+import UiPromptModal from './components/base/ui-prompt-modal'
 import { getSiderCardByPath } from './utils/sider'
 import { markInitialContentPartReady } from './utils/startup'
 
@@ -324,7 +324,7 @@ const App: React.FC = () => {
           <FirstContentReady />
         </Suspense>
       </div>
-      {platform === 'linux' && <SudoPasswordModal />}
+      <UiPromptModal />
     </div>
   )
 }

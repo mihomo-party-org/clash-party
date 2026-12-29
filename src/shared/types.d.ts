@@ -783,7 +783,12 @@ interface ITunElevationStatus {
   serviceReady?: boolean
 }
 
-interface ISudoPasswordPrompt {
-  requestId: string
-  command: string
-}
+type IUiPromptPayload =
+  | { kind: 'confirm'; title: string; message: string; detail?: string }
+  | { kind: 'password'; command: string }
+
+type IUiPrompt =
+  | ({ requestId: string; cancelled?: false } & IUiPromptPayload)
+  | { requestId: string; cancelled: true }
+
+type UiPromptResponse = boolean | string | null

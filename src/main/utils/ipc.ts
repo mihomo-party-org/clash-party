@@ -83,8 +83,7 @@ import {
   showTunPermissionDialog,
   showErrorDialog,
   getTunElevationStatus,
-  uninstallTunService,
-  submitSudoPassword
+  uninstallTunService
 } from '../core/manager'
 import { triggerSysProxy } from '../sys/sysproxy'
 import { checkUpdate, downloadAndInstallUpdate } from '../resolve/autoUpdater'
@@ -172,6 +171,7 @@ import {
   previewLocalConfig,
   exportLocalConfig
 } from '../local/service'
+import { submitUiPrompt } from './uiPrompt'
 import { getImageDataURL } from './image'
 import { get as httpGet } from './chromeRequest'
 import { getAppInfo } from './app-info'
@@ -452,7 +452,7 @@ const asyncHandlers: Record<string, AsyncFn> = {
 
 const syncHandlers: Record<string, SyncFn> = {
   resetAppConfig,
-  submitSudoPassword,
+  submitUiPrompt,
   getFilePath,
   openFile,
   getInterfaces,

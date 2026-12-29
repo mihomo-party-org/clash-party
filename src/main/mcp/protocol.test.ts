@@ -15,7 +15,7 @@ const backend = vi.hoisted(() => ({
   changeCurrentProfile: vi.fn(),
   patchControledMihomoConfig: vi.fn(),
   addProfileUpdater: vi.fn(),
-  showMessageBox: vi.fn(),
+  requestUiPrompt: vi.fn(),
   send: vi.fn(),
   info: vi.fn(),
   warn: vi.fn(),
@@ -43,9 +43,9 @@ const backend = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { getVersion: () => 'test' },
-  dialog: { showMessageBox: backend.showMessageBox }
+  app: { getVersion: () => 'test' }
 }))
+vi.mock('../utils/uiPrompt', () => ({ requestUiPrompt: backend.requestUiPrompt }))
 vi.mock('../window', () => ({
   mainWindow: {
     isDestroyed: () => false,
@@ -147,7 +147,7 @@ beforeEach(() => {
     secret: 'core-secret',
     authentication: ['user:password']
   })
-  backend.showMessageBox.mockResolvedValue({ response: 1 })
+  backend.requestUiPrompt.mockResolvedValue(true)
   backend.mihomoGroups.mockResolvedValue([
     {
       name: 'PROXY',
@@ -291,7 +291,7 @@ describe('explicit MCP tools and security boundary', () => {
     async (name) => {
       const output = await call(await connect(), name)
       expect(errorCode(output)).toBe('READ_ONLY')
-      expect(backend.showMessageBox).not.toHaveBeenCalled()
+      expect(backend.requestUiPrompt).not.toHaveBeenCalled()
       expect(backend.restartCore).not.toHaveBeenCalled()
       expect(backend.mihomoHotReloadConfig).not.toHaveBeenCalled()
       expect(backend.mihomoCloseAllConnections).not.toHaveBeenCalled()
@@ -304,18 +304,25 @@ describe('explicit MCP tools and security boundary', () => {
       appConfig.mcpAllowWrites = true
       const result = await call(await connect(), 'restart_core', { [field]: true })
       expect(result.isError).toBe(true)
-      expect(backend.showMessageBox).not.toHaveBeenCalled()
+      expect(backend.requestUiPrompt).not.toHaveBeenCalled()
       expect(backend.restartCore).not.toHaveBeenCalled()
     }
   )
 
-  it('requires a local decision with cancel selected by default', async () => {
+  it('requires a local decision for mutations', async () => {
     appConfig.mcpAllowWrites = true
-    backend.showMessageBox.mockResolvedValueOnce({ response: 0 })
+    backend.requestUiPrompt.mockResolvedValueOnce(false)
     const result = await call(await connect(), 'restart_core')
     expect(errorCode(result)).toBe('USER_DENIED')
     expect(backend.restartCore).not.toHaveBeenCalled()
-    expect(backend.showMessageBox.mock.calls[0].at(-1)).toMatchObject({ defaultId: 0, cancelId: 0 })
+    expect(backend.requestUiPrompt.mock.calls[0][0]).toMatchObject({
+      kind: 'confirm',
+      title: expect.any(String),
+      message: expect.any(String),
+      detail: expect.any(String)
+    })
+    expect(backend.requestUiPrompt.mock.calls[0][1]).toMatchObject({ timeoutMs: 60_000 })
+    expect(backend.requestUiPrompt.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
   })
 
   it('executes an approved operation and refreshes the frontend', async () => {
@@ -340,7 +347,7 @@ describe('explicit MCP tools and security boundary', () => {
         localConfirmationRequired: true
       })
       expect((await call(client, 'restart_core')).isError).not.toBe(true)
-      expect(backend.showMessageBox).toHaveBeenCalledOnce()
+      expect(backend.requestUiPrompt).toHaveBeenCalledOnce()
       expect(backend.restartCore).toHaveBeenCalledOnce()
     }
   )
@@ -354,7 +361,7 @@ describe('explicit MCP tools and security boundary', () => {
     })
     expect((await call(client, 'select_profile', { profileId: 'local' })).isError).not.toBe(true)
     expect(backend.changeCurrentProfile).toHaveBeenCalledWith('local')
-    expect(backend.showMessageBox).not.toHaveBeenCalled()
+    expect(backend.requestUiPrompt).not.toHaveBeenCalled()
     expect(backend.send).toHaveBeenCalledWith('profileConfigUpdated')
     expect(backend.info).toHaveBeenCalledWith('Tool select_profile completed')
   })
@@ -363,7 +370,7 @@ describe('explicit MCP tools and security boundary', () => {
     appConfig.mcpAutoApprove = true
     expect(errorCode(await call(await connect(), 'restart_core'))).toBe('READ_ONLY')
     expect(backend.restartCore).not.toHaveBeenCalled()
-    expect(backend.showMessageBox).not.toHaveBeenCalled()
+    expect(backend.requestUiPrompt).not.toHaveBeenCalled()
   })
 
   it('restores local confirmation for an existing client after automatic approval is disabled', async () => {
@@ -371,10 +378,10 @@ describe('explicit MCP tools and security boundary', () => {
     const client = await connect('mcp-secret')
     expect((await call(client, 'restart_core')).isError).not.toBe(true)
     appConfig.mcpAutoApprove = false
-    backend.showMessageBox.mockResolvedValueOnce({ response: 0 })
+    backend.requestUiPrompt.mockResolvedValueOnce(false)
     expect(errorCode(await call(client, 'restart_core'))).toBe('USER_DENIED')
     expect(backend.restartCore).toHaveBeenCalledOnce()
-    expect(backend.showMessageBox).toHaveBeenCalledOnce()
+    expect(backend.requestUiPrompt).toHaveBeenCalledOnce()
     expect(value(await call(client, 'get_state')).permissions).toMatchObject({
       localConfirmationRequired: true
     })
@@ -394,7 +401,7 @@ describe('explicit MCP tools and security boundary', () => {
       .mockResolvedValueOnce({ ...granted, [field]: next }) // Execution permission.
     expect(errorCode(await call(await connect(), 'restart_core'))).toBe(code)
     expect(backend.restartCore).not.toHaveBeenCalled()
-    expect(backend.showMessageBox).not.toHaveBeenCalled()
+    expect(backend.requestUiPrompt).not.toHaveBeenCalled()
     // A rejected operation must release the mutation lock.
     expect((await call(await connect(), 'restart_core')).isError).not.toBe(true)
     expect(backend.restartCore).toHaveBeenCalledOnce()
@@ -412,7 +419,7 @@ describe('explicit MCP tools and security boundary', () => {
       })
       expect(errorCode(await call(client, 'restart_core'))).toBe('CANCELLED')
       expect(backend.restartCore).not.toHaveBeenCalled()
-      expect(backend.showMessageBox).not.toHaveBeenCalled()
+      expect(backend.requestUiPrompt).not.toHaveBeenCalled()
     }
   )
 
@@ -429,7 +436,7 @@ describe('explicit MCP tools and security boundary', () => {
       })
     expect(errorCode(await call(client, 'restart_core'))).toBe('CANCELLED')
     expect(backend.restartCore).not.toHaveBeenCalled()
-    expect(backend.showMessageBox).not.toHaveBeenCalled()
+    expect(backend.requestUiPrompt).not.toHaveBeenCalled()
   })
 
   it('preserves serialization across clients in automatic-approval mode', async () => {
@@ -451,16 +458,16 @@ describe('explicit MCP tools and security boundary', () => {
       finish()
       expect((await pending).isError).not.toBe(true)
     }
-    expect(backend.showMessageBox).not.toHaveBeenCalled()
+    expect(backend.requestUiPrompt).not.toHaveBeenCalled()
   })
 
   it.each(['mcpAllowWrites', 'mcpEnabled'])(
     'rechecks %s after local confirmation',
     async (field) => {
       appConfig.mcpAllowWrites = true
-      backend.showMessageBox.mockImplementationOnce(async () => {
+      backend.requestUiPrompt.mockImplementationOnce(async () => {
         appConfig[field] = false
-        return { response: 1 }
+        return true
       })
       const output = await call(await connect(), 'restart_core')
       expect(errorCode(output)).toBe('READ_ONLY')
@@ -470,9 +477,9 @@ describe('explicit MCP tools and security boundary', () => {
 
   it('rejects token rotation during approval', async () => {
     appConfig.mcpAllowWrites = true
-    backend.showMessageBox.mockImplementationOnce(async () => {
+    backend.requestUiPrompt.mockImplementationOnce(async () => {
       appConfig.mcpToken = 'rotated'
-      return { response: 1 }
+      return true
     })
     expect(errorCode(await call(await connect(), 'restart_core'))).toBe('UNAUTHORIZED')
     expect(backend.restartCore).not.toHaveBeenCalled()
@@ -486,8 +493,8 @@ describe('explicit MCP tools and security boundary', () => {
 
   it('serializes approvals across separate stateless server instances', async () => {
     appConfig.mcpAllowWrites = true
-    let approve!: (decision: { response: number }) => void
-    backend.showMessageBox.mockImplementationOnce(
+    let approve: (approved: boolean) => void = () => {}
+    backend.requestUiPrompt.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           approve = resolve
@@ -496,13 +503,13 @@ describe('explicit MCP tools and security boundary', () => {
     const first = await connect()
     const second = await connect()
     const pending = call(first, 'restart_core')
-    await vi.waitFor(() => expect(backend.showMessageBox).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(backend.requestUiPrompt).toHaveBeenCalledOnce())
     try {
       const output = await call(second, 'restart_core')
       expect(errorCode(output)).toBe('BUSY')
-      expect(backend.showMessageBox).toHaveBeenCalledOnce()
+      expect(backend.requestUiPrompt).toHaveBeenCalledOnce()
     } finally {
-      approve({ response: 1 })
+      approve(true)
       await pending
     }
     expect(backend.restartCore).toHaveBeenCalledOnce()
@@ -511,8 +518,8 @@ describe('explicit MCP tools and security boundary', () => {
 
   it('does not execute a cancelled request even if the local dialog is later approved', async () => {
     appConfig.mcpAllowWrites = true
-    let approve!: (decision: { response: number }) => void
-    backend.showMessageBox.mockImplementationOnce(
+    let approve: (approved: boolean) => void = () => {}
+    backend.requestUiPrompt.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           approve = resolve
@@ -524,10 +531,10 @@ describe('explicit MCP tools and security boundary', () => {
       signal: controller.signal
     })
     const rejected = expect(pending).rejects.toThrow()
-    await vi.waitFor(() => expect(backend.showMessageBox).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(backend.requestUiPrompt).toHaveBeenCalledOnce())
     controller.abort()
     await rejected
-    approve({ response: 1 })
+    approve(true)
     await vi.waitFor(() =>
       expect(backend.warn).toHaveBeenCalledWith('Tool restart_core failed code=CANCELLED')
     )
@@ -536,7 +543,7 @@ describe('explicit MCP tools and security boundary', () => {
 
   it('fails closed when the local confirmation dialog cannot be displayed', async () => {
     appConfig.mcpAllowWrites = true
-    backend.showMessageBox.mockRejectedValueOnce(new Error('private-app-state'))
+    backend.requestUiPrompt.mockRejectedValueOnce(new Error('private-app-state'))
     const output = await call(await connect(), 'restart_core')
     expect(errorCode(output)).toBe('APPROVAL_UNAVAILABLE')
     expect(JSON.stringify(output)).not.toContain('private-app-state')
@@ -598,7 +605,7 @@ describe('explicit MCP tools and security boundary', () => {
   ])('rejects malformed or excessive arguments to %s', async (tool, args) => {
     appConfig.mcpAllowWrites = true
     expect((await call(await connect(), tool, args)).isError).toBe(true)
-    expect(backend.showMessageBox).not.toHaveBeenCalled()
+    expect(backend.requestUiPrompt).not.toHaveBeenCalled()
     expect(backend.saveLocalNode).not.toHaveBeenCalled()
     expect(backend.patchControledMihomoConfig).not.toHaveBeenCalled()
   })
@@ -628,13 +635,13 @@ describe('explicit MCP tools and security boundary', () => {
     appConfig.mcpAllowWrites = true
     const client = await connect()
     const revision = value(await call(client, 'list_rules')).revision
-    backend.showMessageBox.mockImplementationOnce(async () => {
+    backend.requestUiPrompt.mockImplementationOnce(async () => {
       if (kind === 'profile') profileConfig.current = 'local'
       else
         backend.mihomoRules.mockResolvedValue({
           rules: [{ index: 0, type: 'DOMAIN', payload: 'changed.example', proxy: 'DIRECT' }]
         })
-      return { response: 1 }
+      return true
     })
     const output = await call(client, 'set_rule_enabled', { index: 0, enabled: false, revision })
     expect(errorCode(output)).toBe('CONFLICT')
@@ -645,7 +652,7 @@ describe('explicit MCP tools and security boundary', () => {
     appConfig.mcpAllowWrites = true
     const client = await connect()
     const revision = value(await call(client, 'list_rules')).revision
-    backend.showMessageBox.mockImplementationOnce(async () => {
+    backend.requestUiPrompt.mockImplementationOnce(async () => {
       backend.mihomoRules.mockResolvedValue({
         rules: [
           {
@@ -657,13 +664,13 @@ describe('explicit MCP tools and security boundary', () => {
           }
         ]
       })
-      return { response: 1 }
+      return true
     })
     expect(
       (await call(client, 'set_rule_enabled', { index: 0, enabled: false, revision })).isError
     ).not.toBe(true)
     expect(backend.mihomoRulesDisable).toHaveBeenCalledWith({ '0': true })
-    expect(backend.showMessageBox.mock.calls[0].at(-1).detail).toContain('"type":"MATCH"')
+    expect(backend.requestUiPrompt.mock.calls[0][0].detail).toContain('"type":"MATCH"')
   })
 
   it('uses only the saved delay endpoint and only returns delay', async () => {
@@ -755,9 +762,9 @@ describe('MCP editing and stale changes', () => {
     const { items } = value(await call(client, 'list_profiles')) as {
       items: { revision: string }[]
     }
-    backend.showMessageBox.mockImplementationOnce(async () => {
+    backend.requestUiPrompt.mockImplementationOnce(async () => {
       profileConfig.items[0].updated = 2
-      return { response: 1 }
+      return true
     })
     const output = await call(client, 'edit_profile', {
       profileId: 'remote',
@@ -790,7 +797,7 @@ describe('MCP editing and stale changes', () => {
       expect.objectContaining({ port: 443, password: 'node-secret' })
     )
     expect(JSON.stringify(output)).not.toContain('new-secret')
-    expect(JSON.stringify(backend.showMessageBox.mock.calls)).not.toContain('new-secret')
+    expect(JSON.stringify(backend.requestUiPrompt.mock.calls)).not.toContain('new-secret')
     expect(backend.withLocalProfileScope).toHaveBeenCalledWith('local', expect.any(Function))
   })
 
@@ -850,9 +857,9 @@ describe('MCP editing and stale changes', () => {
     const revision = value(
       await call(client, 'get_local_node', { profileId: 'local', name: 'Node' })
     ).revision
-    backend.showMessageBox.mockImplementationOnce(async () => {
+    backend.requestUiPrompt.mockImplementationOnce(async () => {
       profileConfig.current = 'remote'
-      return { response: 1 }
+      return true
     })
     const output = await call(client, 'edit_local_node', {
       profileId: 'local',
@@ -969,7 +976,7 @@ describe('MCP editing and stale changes', () => {
     })
     expect(result.isError).toBe(true)
     expect(backend.saveLocalRules).not.toHaveBeenCalled()
-    expect(backend.showMessageBox).not.toHaveBeenCalled()
+    expect(backend.requestUiPrompt).not.toHaveBeenCalled()
   })
 })
 
@@ -1038,7 +1045,7 @@ describe('real HTTP MCP transport', () => {
     })
     expect(statusCode).toBe(status)
     expect(backend.restartCore).not.toHaveBeenCalled()
-    expect(backend.showMessageBox).not.toHaveBeenCalled()
+    expect(backend.requestUiPrompt).not.toHaveBeenCalled()
   })
 
   it('rejects invalid JSON and oversized bodies without leaking request content', async () => {
@@ -1081,7 +1088,7 @@ describe('real HTTP MCP transport', () => {
     })
     expect(output.status).toBe(413)
     expect(output.text).toContain('MCP request is too large')
-    expect(backend.showMessageBox).not.toHaveBeenCalled()
+    expect(backend.requestUiPrompt).not.toHaveBeenCalled()
   })
 
   it('disconnects incomplete requests and restarts on the same port on Node 16', async () => {
@@ -1136,7 +1143,7 @@ describe('real HTTP MCP transport', () => {
       })
       const { stopMcpServer } = await import('./index')
       await stopMcpServer()
-      expect(backend.showMessageBox).not.toHaveBeenCalled()
+      expect(backend.requestUiPrompt).not.toHaveBeenCalled()
     } finally {
       for (const req of pending) req.destroy()
     }
@@ -1144,8 +1151,8 @@ describe('real HTTP MCP transport', () => {
 
   it('does not execute a disconnected HTTP request after the local user approves', async () => {
     appConfig.mcpAllowWrites = true
-    let approve!: (decision: { response: number }) => void
-    backend.showMessageBox.mockImplementationOnce(
+    let approve: (approved: boolean) => void = () => {}
+    backend.requestUiPrompt.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           approve = resolve
@@ -1169,12 +1176,12 @@ describe('real HTTP MCP transport', () => {
         params: { name: 'restart_core', arguments: {} }
       })
     )
-    await vi.waitFor(() => expect(backend.showMessageBox).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(backend.requestUiPrompt).toHaveBeenCalledOnce())
     req.destroy()
     await new Promise<void>((resolve) => req.once('close', resolve))
-    // Allow the server's socket-close event to be observed before resolving the native dialog.
+    // Allow the server's socket-close event to be observed before resolving the confirmation.
     await new Promise<void>((resolve) => setImmediate(resolve))
-    approve({ response: 1 })
+    approve(true)
     await vi.waitFor(() =>
       expect(backend.warn).toHaveBeenCalledWith('Tool restart_core failed code=CANCELLED')
     )

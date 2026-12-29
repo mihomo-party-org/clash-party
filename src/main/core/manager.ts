@@ -107,7 +107,7 @@ export {
   getTunElevationStatus,
   syncUpgradedBlessedCore
 } from './permissions'
-export { isElevationCancelledError, submitSudoPassword } from './linuxElevation'
+export { isElevationCancelledError } from './linuxElevation'
 
 const execFilePromise = promisify(execFile)
 const coreHookTimeout = 30000

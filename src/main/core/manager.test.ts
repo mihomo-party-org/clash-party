@@ -151,8 +151,7 @@ vi.mock('./helperClient', () => ({
 }))
 vi.mock('./linuxElevation', () => ({
   BLESSED_CORES_DIR: '/var/lib/clash-party/cores',
-  isElevationCancelledError: vi.fn(() => false),
-  submitSudoPassword: vi.fn()
+  isElevationCancelledError: vi.fn(() => false)
 }))
 vi.mock('./permissions', () => ({
   setStopCoreBeforeAdminRestart: vi.fn(),

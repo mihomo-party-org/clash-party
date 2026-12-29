@@ -1,4 +1,4 @@
-import { app, dialog } from 'electron'
+import { app } from 'electron'
 import i18next from 'i18next'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -29,6 +29,7 @@ import {
 import { hasCoreProcess, restartCore } from '../core/manager'
 import { createLogger } from '../utils/logger'
 import { mainWindow } from '../window'
+import { requestUiPrompt } from '../utils/uiPrompt'
 import { McpToolError as ToolError, toolFailure } from './errors'
 import { publicScalar } from './security'
 import {
@@ -183,32 +184,26 @@ async function requireWriteAccess(
   return { token: config.mcpToken?.trim(), autoApprove: config.mcpAutoApprove === true }
 }
 
-async function approveMutation(summary: string): Promise<void> {
-  const options: Electron.MessageBoxOptions = {
-    type: 'warning',
-    title: i18next.t('settings.mcp.confirmTitle'),
-    message: i18next.t('settings.mcp.confirmMessage'),
-    detail: summary,
-    buttons: [i18next.t('common.cancel'), i18next.t('common.confirm')],
-    defaultId: 0,
-    cancelId: 0,
-    noLink: true
-  }
-  const window = mainWindow
-  let decision: Electron.MessageBoxReturnValue
+async function approveMutation(summary: string, signal?: AbortSignal): Promise<void> {
+  let approved: boolean
   try {
-    decision =
-      window && !window.isDestroyed()
-        ? await dialog.showMessageBox(window, options)
-        : await dialog.showMessageBox(options)
+    approved =
+      (await requestUiPrompt(
+        {
+          kind: 'confirm',
+          title: i18next.t('settings.mcp.confirmTitle'),
+          message: i18next.t('settings.mcp.confirmMessage'),
+          detail: summary
+        },
+        { timeoutMs: 60_000, signal }
+      )) === true
   } catch {
     throw new ToolError(
       'Local confirmation could not be displayed. Open Clash Party and retry.',
       'APPROVAL_UNAVAILABLE'
     )
   }
-  if (decision.response !== 1)
-    throw new ToolError('Operation was denied in Clash Party.', 'USER_DENIED')
+  if (!approved) throw new ToolError('Operation was denied in Clash Party.', 'USER_DENIED')
 }
 
 export function createMcpServer(expectedToken?: string, requestSignal?: AbortSignal): McpServer {
@@ -270,7 +265,7 @@ export function createMcpServer(expectedToken?: string, requestSignal?: AbortSig
             const policy = await requireWriteAccess(approvedToken)
             if (extra.signal.aborted || requestSignal?.aborted)
               throw new ToolError('Operation was cancelled.', 'CANCELLED')
-            if (!policy.autoApprove) await approveMutation(summary)
+            if (!policy.autoApprove) await approveMutation(summary, extra.signal)
             if (extra.signal.aborted || requestSignal?.aborted)
               throw new ToolError('Operation was cancelled.', 'CANCELLED')
             // Recheck settings even when no confirmation dialog was needed.

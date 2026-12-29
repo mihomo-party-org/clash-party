@@ -4,7 +4,7 @@ import { existsSync } from 'fs'
 import { lstat, readFile } from 'fs/promises'
 import path from 'path'
 import { promisify } from 'util'
-import { createWindow, mainWindow, showMainWindow } from '../window'
+import { requestUiPrompt } from '../utils/uiPrompt'
 import type { HelperCoreName } from './helperClient'
 
 const execFilePromise = promisify(execFile)
@@ -46,66 +46,24 @@ export interface SudoPasswordPromptRequest {
 
 type SudoPasswordPromptHandler = (request: SudoPasswordPromptRequest) => Promise<string | null>
 
-const pendingSudoPrompts = new Map<string, (password: string | null) => void>()
 let customPromptHandler: SudoPasswordPromptHandler | null = null
 
 export function setSudoPasswordPromptHandler(handler: SudoPasswordPromptHandler | null): void {
   customPromptHandler = handler
 }
 
-export function submitSudoPassword(requestId: string, password: string | null): boolean {
-  if (typeof requestId !== 'string' || (password !== null && typeof password !== 'string')) {
-    return false
-  }
-  const resolve = pendingSudoPrompts.get(requestId)
-  if (!resolve) return false
-  pendingSudoPrompts.delete(requestId)
-  resolve(password)
-  return true
-}
-
 async function defaultSudoPasswordPrompt(
   request: SudoPasswordPromptRequest
 ): Promise<string | null> {
-  showMainWindow()
   try {
-    await createWindow()
+    const result = await requestUiPrompt(
+      { kind: 'password', command: request.command },
+      { timeoutMs: SUDO_TIMEOUT_MS + 5000 }
+    )
+    return typeof result === 'string' ? result : null
   } catch {
     return null
   }
-  const win = mainWindow
-  if (!win || win.isDestroyed()) {
-    return null
-  }
-
-  return new Promise<string | null>((resolve) => {
-    const cleanup = (): void => {
-      clearTimeout(timer)
-      win.off('closed', onWindowGone)
-      if (!win.isDestroyed()) {
-        win.webContents.off('render-process-gone', onWindowGone)
-      }
-    }
-
-    const settle = (password: string | null): void => {
-      pendingSudoPrompts.delete(request.requestId)
-      cleanup()
-      resolve(password)
-    }
-
-    const onWindowGone = (): void => {
-      settle(null)
-    }
-
-    const timer = setTimeout(() => {
-      settle(null)
-    }, SUDO_TIMEOUT_MS + 5000)
-
-    pendingSudoPrompts.set(request.requestId, settle)
-    win.once('closed', onWindowGone)
-    win.webContents.once('render-process-gone', onWindowGone)
-    win.webContents.send('sudoPasswordPrompt', request)
-  })
 }
 
 function resolveSystemBinary(name: string): string {
