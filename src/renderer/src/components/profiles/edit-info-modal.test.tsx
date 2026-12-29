@@ -358,6 +358,44 @@ describe('EditInfoModal subscription import', () => {
     )
   })
 
+  it('sends custom provider headers when probing metadata as a group source', async () => {
+    const tree = renderModal(importItem)
+    await flushEffects()
+    const tabs = requireElement<{ onSelectionChange: (key: string) => void }>(tree, 'Tabs')
+    tabs.props.onSelectionChange('group')
+    const sourceTree = renderModal(importItem)
+    await flushEffects()
+
+    const providerOptions = requireElement<{
+      onHeadersChange: (rows: Array<{ name: string; values: string }>) => void
+    }>(sourceTree, 'ProviderOptions')
+    providerOptions.props.onHeadersChange([
+      { name: '   ', values: '' },
+      { name: 'X-Empty', values: '' },
+      { name: 'X-Custom', values: 'first\nsecond' },
+      { name: 'user-agent', values: 'Custom-UA' },
+      { name: 'Authorization', values: 'Bearer custom' },
+      { name: 'x-custom', values: 'duplicate' },
+      { name: 'X-Trace', values: 'trace-id' }
+    ])
+    renderModal(importItem)
+    await flushEffects()
+    h.ipc.getProfileImportInfo.mockResolvedValue({})
+    await vi.advanceTimersByTimeAsync(300)
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+
+    expect(h.ipc.getProfileImportInfo).toHaveBeenCalledTimes(1)
+    expect(h.ipc.getProfileImportInfo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: importItem.url,
+        requestHeaders: {
+          'X-Custom': ['first', 'second'],
+          'X-Trace': ['trace-id']
+        }
+      })
+    )
+  })
+
   it('keeps autoUpdate off when editing a legacy subscription without autoUpdate', async () => {
     const item = { ...importItem, name: 'Old Subscription' }
     const tree = renderModal(item, 'edit')

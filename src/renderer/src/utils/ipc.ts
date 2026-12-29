@@ -85,7 +85,7 @@ interface IpcApi {
       | 'substore'
       | 'allowFixedInterval'
       | 'updateTimeout'
-    >
+    > & { requestHeaders?: Record<string, string[]> }
   ) => Promise<Partial<IProfileItem>>
   setProfileStr: (id: string, str: string) => Promise<void>
   addProfileItem: (

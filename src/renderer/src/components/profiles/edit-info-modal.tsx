@@ -91,6 +91,17 @@ const EditInfoModal: React.FC<Props> = (props) => {
     if (!isImportMode || values.type !== 'remote' || !url || !/^https?:\/\//i.test(url)) return
     let active = true
     const timer = setTimeout(() => {
+      const requestHeaders: Record<string, string[]> = {}
+      if (asSource && !values.substore) {
+        for (const row of providerHeaders) {
+          const name = row.name.trim()
+          if (!name || !row.values) continue
+          const lower = name.toLowerCase()
+          if (lower === 'user-agent' || lower === 'authorization') continue
+          if (Object.keys(requestHeaders).some((key) => key.toLowerCase() === lower)) continue
+          requestHeaders[name] = row.values.split('\n')
+        }
+      }
       getProfileImportInfo({
         url,
         useProxy: values.useProxy,
@@ -98,7 +109,8 @@ const EditInfoModal: React.FC<Props> = (props) => {
         authToken: values.authToken,
         substore: values.substore,
         allowFixedInterval: values.allowFixedInterval,
-        updateTimeout: values.updateTimeout
+        updateTimeout: values.updateTimeout,
+        ...(Object.keys(requestHeaders).length ? { requestHeaders } : {})
       })
         .then((info) => {
           if (!active) return
@@ -139,7 +151,9 @@ const EditInfoModal: React.FC<Props> = (props) => {
     values.authToken,
     values.substore,
     values.allowFixedInterval,
-    values.updateTimeout
+    values.updateTimeout,
+    asSource,
+    providerHeaders
   ])
   useEffect(() => {
     if (!asSource || optionsLoaded) return

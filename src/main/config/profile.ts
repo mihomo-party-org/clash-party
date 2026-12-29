@@ -810,7 +810,7 @@ export async function getProfileImportInfo(
     | 'substore'
     | 'allowFixedInterval'
     | 'updateTimeout'
-  >
+  > & { requestHeaders?: Record<string, string[]> }
 ): Promise<Partial<IProfileItem>> {
   if (!item.url) return {}
   const fallbackName = profileNameFromUrl(item.url)
@@ -829,10 +829,19 @@ export async function getProfileImportInfo(
   } catch {
     // Fall back to a direct request when the controlled config is unavailable.
   }
-  const headers: Record<string, string> = {
-    'User-Agent': item.userAgent || userAgent || `mihomo.party/v${app.getVersion()} (clash.meta)`,
-    'Accept-Encoding': 'identity'
+  const headers: Record<string, string | string[]> = {}
+  if (!item.substore && item.requestHeaders) {
+    try {
+      const customHeaders = normalizeLocalProviderOptions({ header: item.requestHeaders })
+        .header as Record<string, string[]> | undefined
+      if (customHeaders) Object.assign(headers, customHeaders)
+    } catch {
+      // Invalid custom headers must not block the metadata probe.
+    }
   }
+  headers['User-Agent'] =
+    item.userAgent || userAgent || `mihomo.party/v${app.getVersion()} (clash.meta)`
+  headers['Accept-Encoding'] = 'identity'
   if (item.authToken) headers.Authorization = item.authToken
   let requestUrl = item.url
   let proxy:
