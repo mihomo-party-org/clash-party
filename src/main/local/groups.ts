@@ -30,7 +30,12 @@ export function updateLocalGroup(
   if (groups.some((group, i) => i !== index && group.name === nextName)) {
     throw new Error(`代理组名称已存在: ${nextName}`)
   }
-  groups[index] = { ...cloneLocal(value), name: nextName }
+  const group = cloneLocal(value)
+  group.name = nextName
+  if (group.type === 'load-balance' && group.strategy === 'round-robin') {
+    delete group['hash-key']
+  }
+  groups[index] = group
   const next = { ...draft, modules: { ...draft.modules, 'proxy-groups': stringify(groups) } }
   return nextName === name ? next : renameReferences(next, name, nextName)
 }
