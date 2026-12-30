@@ -39,11 +39,14 @@ const mocks = vi.hoisted(() => ({
   onProfileConfigPath: vi.fn(),
   // awaited right after every fs/promises readFile completes (lets a test commit a write "during" a read)
   afterRead: vi.fn(),
+  // awaited right before every fs/promises access check
+  beforeAccess: vi.fn(),
   // awaited right before every atomicWriteFile (lets a test race something against a write in flight)
   beforeWrite: vi.fn(),
   generateProfile: vi.fn(),
   hotReload: vi.fn(),
   restartCore: vi.fn(),
+  runElevatedLinuxCommand: vi.fn(),
   yamlMaxAliasCount: 100,
   controledMihomo: { 'mixed-port': 7890 } as Record<string, number>
 }))
@@ -54,6 +57,10 @@ vi.mock('fs/promises', async (importOriginal) => {
   const readFile = orig.readFile as (p: string, o?: unknown) => Promise<unknown>
   return {
     ...orig,
+    access: async (...args: Parameters<typeof orig.access>) => {
+      await mocks.beforeAccess(String(args[0]))
+      return orig.access(...args)
+    },
     readFile: async (p: string, o?: unknown) => {
       const r = await readFile(p, o)
       await mocks.afterRead(p)
@@ -115,6 +122,9 @@ vi.mock('../core/manager', () => ({
   checkProfileConfig: mocks.checkProfileConfig,
   restartCore: mocks.restartCore
 }))
+vi.mock('../core/linuxElevation', () => ({
+  runElevatedLinuxCommand: mocks.runElevatedLinuxCommand
+}))
 vi.mock('../core/profileUpdater', () => ({
   addProfileUpdater: vi.fn(),
   removeProfileUpdater: vi.fn()
@@ -166,7 +176,9 @@ beforeEach(async () => {
   vi.clearAllMocks()
   mocks.onProfileConfigPath.mockReset()
   mocks.afterRead.mockReset()
+  mocks.beforeAccess.mockReset()
   mocks.beforeWrite.mockReset()
+  mocks.runElevatedLinuxCommand.mockReset().mockResolvedValue(undefined)
   mocks.axiosGet.mockResolvedValue({
     status: 200,
     data: newProfile,
@@ -1012,6 +1024,32 @@ describe('profile deletion (R2-ISS-034 / R2-ISS-067)', () => {
     await removeProfileItem('remote')
     expect(existsSync(workDir)).toBe(false)
     expect(readFileSync(join(testDir, 'profile.yaml'), 'utf8')).not.toContain('id: remote')
+  })
+
+  it('uses the shared Linux elevation helper when a profile work dir is not writable', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    try {
+      const workDir = join(testDir, 'work', 'remote')
+      mkdirSync(workDir, { recursive: true })
+      writeFileSync(join(workDir, 'config.yaml'), 'proxies: []\n')
+      mocks.beforeAccess.mockImplementation(async (target: string) => {
+        if (target === workDir) {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+        }
+      })
+      mocks.runElevatedLinuxCommand.mockImplementationOnce(async () => {
+        rmSync(workDir, { recursive: true, force: true })
+      })
+
+      await removeProfileItem('remote')
+
+      expect(mocks.runElevatedLinuxCommand).toHaveBeenCalledWith('rm', ['-rf', '--', workDir])
+      expect(existsSync(workDir)).toBe(false)
+      expect(readFileSync(join(testDir, 'profile.yaml'), 'utf8')).not.toContain('id: remote')
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
   })
 })
 
