@@ -85,9 +85,10 @@ async function canRemoveProfileWorkDir(workDir: string): Promise<boolean> {
   }
 }
 
-async function removeProfileWorkDirWithPkexec(workDir: string): Promise<void> {
+async function removeProfileWorkDirWithElevation(workDir: string): Promise<void> {
   assertInsideWorkDir(workDir)
-  await execFilePromise('pkexec', ['rm', '-rf', '--', workDir])
+  const { runElevatedLinuxCommand } = await import('../core/linuxElevation')
+  await runElevatedLinuxCommand('rm', ['-rf', '--', workDir])
 }
 
 async function removeProfileWorkDir(id: string): Promise<void> {
@@ -96,7 +97,7 @@ async function removeProfileWorkDir(id: string): Promise<void> {
   assertInsideWorkDir(workDir)
 
   if (process.platform === 'linux' && !(await canRemoveProfileWorkDir(workDir))) {
-    await removeProfileWorkDirWithPkexec(workDir)
+    await removeProfileWorkDirWithElevation(workDir)
     return
   }
 
@@ -107,7 +108,7 @@ async function removeProfileWorkDir(id: string): Promise<void> {
       throw error
     }
 
-    await removeProfileWorkDirWithPkexec(workDir)
+    await removeProfileWorkDirWithElevation(workDir)
   }
 }
 

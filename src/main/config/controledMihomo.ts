@@ -188,7 +188,11 @@ export async function patchControledMihomoConfig(
 
     // 与核心启停一致：开启时按设置改为公共 DNS，关闭时总是恢复（没有改过时 recoverDNS 什么也不做）
     const tunEnabled = nextConfig.tun?.enable === true
-    if (tunEnabled !== wasTunEnabled && (!tunEnabled || autoSetDNS)) {
+    if (
+      process.platform === 'darwin' &&
+      tunEnabled !== wasTunEnabled &&
+      (!tunEnabled || autoSetDNS)
+    ) {
       void syncSystemDnsWithTun(tunEnabled)
     }
 

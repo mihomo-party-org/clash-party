@@ -48,6 +48,8 @@ async function loadConfig(tunEnabled: boolean, dnsEnabled = true) {
   return mod
 }
 
+const originalPlatform = process.platform
+
 beforeEach(() => {
   testDir = mkdtempSync(join(tmpdir(), 'mihomo-party-controled-test-'))
   vi.clearAllMocks()
@@ -63,6 +65,26 @@ afterEach(() => {
 })
 
 describe('system DNS follows the TUN switch (#2249)', () => {
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+  })
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+  })
+
+  it('skips system DNS sync on non-macOS platforms', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    const { patchControledMihomoConfig } = await loadConfig(false)
+
+    await patchControledMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
+    await patchControledMihomoConfig({ tun: { enable: false } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(mocks.setPublicDNS).not.toHaveBeenCalled()
+    expect(mocks.recoverDNS).not.toHaveBeenCalled()
+  })
+
   it('sets the public DNS when TUN is switched on and restores it when switched off', async () => {
     const { patchControledMihomoConfig } = await loadConfig(false)
 

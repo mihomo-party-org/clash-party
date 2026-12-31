@@ -565,6 +565,7 @@ export async function requestTunPermissions(): Promise<void> {
 }
 
 export async function showTunPermissionDialog(): Promise<boolean> {
+  if (process.platform !== 'win32') return false
   managerLogger.info('Preparing TUN permission dialog...')
 
   const title = i18next.t('tun.permissions.title') || '需要管理员权限'

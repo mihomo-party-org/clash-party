@@ -101,11 +101,13 @@ const TunSwitcher: React.FC<Props> = (props) => {
         }
 
         await patchControledMihomoConfig({ tun: { enable: true }, dns: { enable: true } })
-        void checkAutoRun()
-          .then((autoRunEnabled) => (autoRunEnabled ? enableAutoRun() : undefined))
-          .catch((error) => {
-            console.warn('Auto-run sync failed:', error)
-          })
+        if (window.electron.process.platform === 'win32') {
+          void checkAutoRun()
+            .then((autoRunEnabled) => (autoRunEnabled ? enableAutoRun() : undefined))
+            .catch((error) => {
+              console.warn('Auto-run sync failed:', error)
+            })
+        }
       } else {
         await patchControledMihomoConfig({ tun: { enable: false } })
       }
