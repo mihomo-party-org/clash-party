@@ -9,6 +9,22 @@ function parseOne(line: string): Record<string, unknown> {
 }
 
 describe('socks share links', () => {
+  it.each(['socks', 'socks5', 'socks5h'])(
+    'imports %s credentials containing a slash in standard base64',
+    (scheme) => {
+      const userinfo = Buffer.from('u:??').toString('base64')
+      expect(userinfo).toContain('/')
+      expect(parseOne(`${scheme}://${userinfo}@example.com:1080/?udp=1#home`)).toMatchObject({
+        type: 'socks5',
+        server: 'example.com',
+        port: 1080,
+        name: 'home',
+        username: 'u',
+        password: '??'
+      })
+    }
+  )
+
   it('decodes base64 userinfo as exported by v2rayN', () => {
     const userinfo = Buffer.from('alice:s3cret').toString('base64')
     expect(parseOne(`socks://${userinfo}@203.0.113.10:1080#home`)).toEqual({

@@ -206,7 +206,8 @@ function splitLinkParts(raw: string): LinkParts | null {
     query = rest.slice(queryIndex + 1)
     rest = rest.slice(0, queryIndex)
   }
-  const slashIndex = rest.indexOf('/')
+  const hostStart = ['socks', 'socks5', 'socks5h'].includes(scheme) ? rest.lastIndexOf('@') + 1 : 0
+  const slashIndex = rest.indexOf('/', hostStart)
   const authority = slashIndex >= 0 ? rest.slice(0, slashIndex) : rest
   const path = slashIndex >= 0 ? rest.slice(slashIndex) : ''
   let userinfo = ''
