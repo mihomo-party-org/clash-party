@@ -16,6 +16,7 @@ interface MockTrayInstance {
   setIgnoreDoubleClickEvents: ReturnType<typeof vi.fn>
   setImage: ReturnType<typeof vi.fn>
   addListener: ReturnType<typeof vi.fn>
+  handlers: Map<string, (...args: unknown[]) => unknown>
   popUpContextMenu: ReturnType<typeof vi.fn>
   destroy: ReturnType<typeof vi.fn>
 }
@@ -35,13 +36,17 @@ const mocks = vi.hoisted(() => {
   })
 
   const Tray = vi.fn(function (this: unknown, initialImage: unknown) {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>()
     const instance: MockTrayInstance = {
       initialImage,
       setContextMenu: vi.fn(),
       setToolTip: vi.fn(),
       setIgnoreDoubleClickEvents: vi.fn(),
       setImage: vi.fn(),
-      addListener: vi.fn(),
+      addListener: vi.fn((event: string, listener: (...args: unknown[]) => unknown) => {
+        handlers.set(event, listener)
+      }),
+      handlers,
       popUpContextMenu: vi.fn(),
       destroy: vi.fn()
     }
@@ -65,7 +70,8 @@ const mocks = vi.hoisted(() => {
     createFromPath: vi.fn((iconPath: string) => createMockImage(iconPath, 512)),
     buildFromTemplate: vi.fn((template: unknown) => ({ template })),
     getAppConfig: vi.fn(),
-    getControledMihomoConfig: vi.fn()
+    getControledMihomoConfig: vi.fn(),
+    triggerMainWindow: vi.fn()
   }
 })
 
@@ -118,7 +124,7 @@ vi.mock('../core/mihomoApi', () => ({
 vi.mock('../window', () => ({
   mainWindow: null,
   showMainWindow: vi.fn(),
-  triggerMainWindow: vi.fn()
+  triggerMainWindow: mocks.triggerMainWindow
 }))
 vi.mock('../utils/dirs', () => ({
   dataDir: vi.fn(),
@@ -254,6 +260,64 @@ describe('Linux tray initialization and icon deduplication', () => {
     expect(instance.setImage).toHaveBeenLastCalledWith(
       expect.objectContaining({ label: 'icon_blue.png@16', height: 16 })
     )
+  })
+})
+
+describe('macOS tray secondary click (#1907)', () => {
+  beforeEach(async () => {
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
+    await closeTrayIcon()
+    mocks.trayInstances.length = 0
+    vi.clearAllMocks()
+    mocks.getAppConfig.mockResolvedValue({
+      useDockIcon: true,
+      swapTrayClick: false,
+      sysProxy: { enable: false }
+    })
+    mocks.getControledMihomoConfig.mockResolvedValue({
+      mode: 'rule',
+      tun: { enable: false }
+    })
+  })
+
+  async function click(payload: { ctrlKey: boolean }): Promise<MockTrayInstance> {
+    const instance = mocks.trayInstances[0]
+    const handler = instance.handlers.get('click')
+    expect(handler).toBeTypeOf('function')
+    await handler?.(payload)
+    return instance
+  }
+
+  it('opens the tray menu on Control+click', async () => {
+    await createTray()
+
+    const instance = await click({ ctrlKey: true })
+
+    expect(mocks.triggerMainWindow).not.toHaveBeenCalled()
+    expect(instance.popUpContextMenu).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a plain click toggling the main window', async () => {
+    await createTray()
+
+    const instance = await click({ ctrlKey: false })
+
+    expect(mocks.triggerMainWindow).toHaveBeenCalledTimes(1)
+    expect(instance.popUpContextMenu).not.toHaveBeenCalled()
+  })
+
+  it('treats Control+click as the swapped secondary click', async () => {
+    mocks.getAppConfig.mockResolvedValue({
+      useDockIcon: true,
+      swapTrayClick: true,
+      sysProxy: { enable: false }
+    })
+    await createTray()
+
+    const instance = await click({ ctrlKey: true })
+
+    expect(mocks.triggerMainWindow).toHaveBeenCalledTimes(1)
+    expect(instance.popUpContextMenu).not.toHaveBeenCalled()
   })
 })
 

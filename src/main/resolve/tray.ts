@@ -481,8 +481,11 @@ export async function createTray(): Promise<void> {
   )
   tray.setIgnoreDoubleClickEvents(true)
 
-  tray.addListener('click', async () => {
-    if (swapTrayClick) {
+  // macOS 上 Control+点击是次级点击，Electron 会以带 ctrlKey 的 click 事件上报。
+  // 系统右键事件到不了应用时（macOS 27 beta，#1907），菜单仍可通过 Control+点击打开。
+  tray.addListener('click', async (event: Electron.KeyboardEvent) => {
+    const secondary = process.platform === 'darwin' && event.ctrlKey === true
+    if (secondary ? !swapTrayClick : swapTrayClick) {
       await updateTrayMenu()
     } else {
       triggerMainWindow()
