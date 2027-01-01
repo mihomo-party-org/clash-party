@@ -154,10 +154,14 @@ export async function appendToFileWithLimit(
 
 class CappedLogWritable extends Writable {
   private readonly resolvePath: () => string
-  private readonly maxBytes: number
+  private readonly maxBytes: number | undefined
   private readonly canWrite: () => boolean
 
-  constructor(filePath: LogFilePath, maxBytes: number, canWrite: () => boolean = () => true) {
+  constructor(
+    filePath: LogFilePath,
+    maxBytes: number | undefined,
+    canWrite: () => boolean = () => true
+  ) {
     super()
     this.resolvePath = typeof filePath === 'function' ? filePath : (): string => filePath
     this.maxBytes = maxBytes
@@ -182,16 +186,10 @@ class CappedLogWritable extends Writable {
   }
 }
 
-export function createCappedLogWritableStream(
-  filePath: LogFilePath,
-  maxBytes = getGlobalMaxLogFileSizeBytes()
-): Writable {
+export function createCappedLogWritableStream(filePath: LogFilePath, maxBytes?: number): Writable {
   return new CappedLogWritable(filePath, maxBytes)
 }
 
-export function createCoreLogWritableStream(
-  filePath: LogFilePath,
-  maxBytes = getGlobalMaxLogFileSizeBytes()
-): Writable {
+export function createCoreLogWritableStream(filePath: LogFilePath, maxBytes?: number): Writable {
   return new CappedLogWritable(filePath, maxBytes, () => !coreLogDisabled)
 }
