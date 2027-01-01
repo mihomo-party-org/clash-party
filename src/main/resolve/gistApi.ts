@@ -3,10 +3,10 @@ import { dialog } from 'electron'
 import * as chromeRequest from '../utils/chromeRequest'
 import { getAppConfig } from '../config/app'
 import { getControledMihomoConfig } from '../config/controledMihomo'
-import { DEFAULT_MIHOMO_PORTS } from '../../shared/appConfig'
 import { getRuntimeConfigStr } from '../core/factory'
 import { encryptAgeContent, generateAgeKeyPair } from '../utils/age'
 import { createLogger } from '../utils/logger'
+import { localProxyPorts } from '../utils/localProxyPorts'
 import { atomicWriteFile } from '../utils/safeFile'
 
 interface GistInfo {
@@ -40,18 +40,14 @@ function assertGithubOk(res: chromeRequest.Response, action: string): void {
 }
 
 async function listGists(token: string): Promise<GistInfo[]> {
-  const { 'mixed-port': port = DEFAULT_MIHOMO_PORTS.mixed } = await getControledMihomoConfig()
+  const { http: port } = localProxyPorts(await getControledMihomoConfig())
   const res = await chromeRequest.get('https://api.github.com/gists', {
     headers: {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${token}`,
       'X-GitHub-Api-Version': '2022-11-28'
     },
-    proxy: {
-      protocol: 'http',
-      host: '127.0.0.1',
-      port
-    },
+    proxy: port ? { protocol: 'http', host: '127.0.0.1', port } : false,
     responseType: 'json'
   })
   assertGithubOk(res, 'list gists')
@@ -59,7 +55,7 @@ async function listGists(token: string): Promise<GistInfo[]> {
 }
 
 async function createGist(token: string, content: string): Promise<void> {
-  const { 'mixed-port': port = DEFAULT_MIHOMO_PORTS.mixed } = await getControledMihomoConfig()
+  const { http: port } = localProxyPorts(await getControledMihomoConfig())
   const res = await chromeRequest.post(
     'https://api.github.com/gists',
     {
@@ -73,18 +69,14 @@ async function createGist(token: string, content: string): Promise<void> {
         Authorization: `Bearer ${token}`,
         'X-GitHub-Api-Version': '2022-11-28'
       },
-      proxy: {
-        protocol: 'http',
-        host: '127.0.0.1',
-        port
-      }
+      proxy: port ? { protocol: 'http', host: '127.0.0.1', port } : false
     }
   )
   assertGithubOk(res, 'create gist')
 }
 
 async function updateGist(token: string, id: string, content: string): Promise<void> {
-  const { 'mixed-port': port = DEFAULT_MIHOMO_PORTS.mixed } = await getControledMihomoConfig()
+  const { http: port } = localProxyPorts(await getControledMihomoConfig())
   const res = await chromeRequest.patch(
     `https://api.github.com/gists/${id}`,
     {
@@ -97,11 +89,7 @@ async function updateGist(token: string, id: string, content: string): Promise<v
         Authorization: `Bearer ${token}`,
         'X-GitHub-Api-Version': '2022-11-28'
       },
-      proxy: {
-        protocol: 'http',
-        host: '127.0.0.1',
-        port
-      }
+      proxy: port ? { protocol: 'http', host: '127.0.0.1', port } : false
     }
   )
   assertGithubOk(res, 'update gist')
