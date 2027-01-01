@@ -418,8 +418,8 @@ const EditInfoModal: React.FC<Props> = (props) => {
             </SettingItem>
           )}
           {optionsLoaded && (
-            <SettingItem title="关联代理组">
-              <div className="flex flex-wrap gap-x-4 gap-y-1">
+            <SettingItem title="关联代理组" multiline>
+              <div className={cn(inputWidth, 'flex flex-wrap gap-x-4 gap-y-2 py-1')}>
                 {localGroupNames.length ? (
                   localGroupNames.map((name) => (
                     <Checkbox
@@ -610,14 +610,20 @@ const EditInfoModal: React.FC<Props> = (props) => {
         </>
       )}
       {!asSource && values.type !== undefined && (
-        <SettingItem title={t('profiles.editInfo.override.title')}>
-          <div>
+        <SettingItem title={t('profiles.editInfo.override.title')} multiline>
+          <div className={cn(inputWidth)}>
             {overrideItems
               .filter((i) => i.global)
               .map((i) => {
                 return (
                   <div className="flex mb-2" key={i.id}>
-                    <Button disabled fullWidth variant="flat" size="sm">
+                    <Button
+                      disabled
+                      fullWidth
+                      variant="flat"
+                      size="sm"
+                      className="h-auto min-h-8 whitespace-normal break-words py-1"
+                    >
                       {i.name} ({t('profiles.editInfo.override.global')})
                     </Button>
                   </div>
@@ -628,7 +634,13 @@ const EditInfoModal: React.FC<Props> = (props) => {
               if (overrideItems.find((t) => t.id === i)?.global) return null
               return (
                 <div className="flex mb-2" key={i}>
-                  <Button disabled fullWidth variant="flat" size="sm">
+                  <Button
+                    disabled
+                    fullWidth
+                    variant="flat"
+                    size="sm"
+                    className="h-auto min-h-8 min-w-0 flex-1 whitespace-normal break-words py-1"
+                  >
                     {overrideItems.find((t) => t.id === i)?.name}
                   </Button>
                   <Button
