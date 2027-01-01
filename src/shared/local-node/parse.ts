@@ -60,7 +60,16 @@ const SS_PLUGIN_NUMBER_KEYS = new Set([
   'keepalive'
 ])
 
-const SS_PLUGIN_FLAG_KEYS = new Set(['tls', 'mux', 'nocomp', 'acknodelay', 'force-tls12'])
+const SS_PLUGIN_FLAG_KEYS = new Set([
+  'tls',
+  'mux',
+  'nocomp',
+  'acknodelay',
+  'force-tls12',
+  'skip-cert-verify',
+  'v2ray-http-upgrade',
+  'v2ray-http-upgrade-fast-open'
+])
 
 const UTF8_DECODER = new TextDecoder()
 
@@ -168,6 +177,18 @@ function setFlag(target: LocalObject, key: string, value: unknown): void {
     .trim()
     .toLowerCase()
   if (['1', 'true', 'yes', 'on'].includes(text)) target[key] = true
+}
+
+function setPluginFlag(target: LocalObject, key: string, value: unknown): void {
+  if (typeof value === 'boolean') {
+    target[key] = value
+    return
+  }
+  const text = String(value ?? '')
+    .trim()
+    .toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(text)) target[key] = true
+  else if (['0', 'false', 'no', 'off'].includes(text)) target[key] = false
 }
 
 function splitHostPort(value: string): { host: string; port: string } {
@@ -330,10 +351,14 @@ function applyShadowsocksPlugin(node: LocalObject, value: string): void {
     .filter(Boolean)
   let pluginName = ''
   const options: LocalObject = {}
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
     const equalsIndex = segment.indexOf('=')
     if (equalsIndex < 0) {
-      if (!pluginName) pluginName = segment
+      if (index === 0 && !SS_PLUGIN_FLAG_KEYS.has(segment.toLowerCase())) {
+        pluginName = segment
+      } else {
+        options[segment] = true
+      }
       continue
     }
     const key = segment.slice(0, equalsIndex).trim()
@@ -354,17 +379,19 @@ function inferShadowsocksPlugin(options: LocalObject): string {
 function mapShadowsocksPluginOptions(options: LocalObject): LocalObject {
   const mapped: LocalObject = {}
   for (const [rawKey, rawValue] of Object.entries(options)) {
-    const key = SS_PLUGIN_KEY_ALIASES[rawKey.toLowerCase()] ?? rawKey
-    if (key === 'alpn') {
-      setValue(mapped, key, splitList(String(rawValue)))
+    const lowerKey = rawKey.toLowerCase()
+    const key = SS_PLUGIN_KEY_ALIASES[lowerKey] ?? rawKey
+    const normalizedKey = SS_PLUGIN_KEY_ALIASES[lowerKey] ?? lowerKey
+    if (normalizedKey === 'alpn') {
+      setValue(mapped, normalizedKey, splitList(String(rawValue)))
       continue
     }
-    if (SS_PLUGIN_NUMBER_KEYS.has(key)) {
-      setNumber(mapped, key, rawValue)
+    if (SS_PLUGIN_NUMBER_KEYS.has(normalizedKey)) {
+      setNumber(mapped, normalizedKey, rawValue)
       continue
     }
-    if (SS_PLUGIN_FLAG_KEYS.has(key)) {
-      setFlag(mapped, key, rawValue)
+    if (SS_PLUGIN_FLAG_KEYS.has(normalizedKey)) {
+      setPluginFlag(mapped, normalizedKey, rawValue)
       continue
     }
     setValue(mapped, key, rawValue)

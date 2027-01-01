@@ -84,3 +84,95 @@ describe('socks share links', () => {
     expect(noAuth).not.toHaveProperty('password')
   })
 })
+
+describe('shadowsocks SIP003 plugin options', () => {
+  const credentials = Buffer.from('aes-256-gcm:s3cret').toString('base64')
+
+  it('parses bare boolean flags such as tls and explicit false flags such as mux=0', () => {
+    const plugin = encodeURIComponent(
+      'v2ray-plugin;mode=websocket;tls;mux=0;host=example.com;path=/ws'
+    )
+    expect(parseOne(`ss://${credentials}@example.com:443/?plugin=${plugin}#ws-tls`)).toEqual({
+      type: 'ss',
+      server: 'example.com',
+      port: 443,
+      cipher: 'aes-256-gcm',
+      password: 's3cret',
+      name: 'ws-tls',
+      plugin: 'v2ray-plugin',
+      'plugin-opts': {
+        mode: 'websocket',
+        tls: true,
+        mux: false,
+        host: 'example.com',
+        path: '/ws'
+      }
+    })
+  })
+
+  it('parses bare kcptun flags and boolean plugin options from ss schema', () => {
+    const kcpPlugin = encodeURIComponent('kcptun;nocomp;acknodelay;crypt=aes;key=secret;mtu=1350')
+    expect(parseOne(`ss://${credentials}@example.com:4000/?plugin=${kcpPlugin}#kcp`)).toMatchObject(
+      {
+        plugin: 'kcptun',
+        'plugin-opts': {
+          nocomp: true,
+          acknodelay: true,
+          crypt: 'aes',
+          key: 'secret',
+          mtu: 1350
+        }
+      }
+    )
+
+    const v2Plugin = encodeURIComponent(
+      'v2ray-plugin;TLS;skip-cert-verify=1;v2ray-http-upgrade;v2ray-http-upgrade-fast-open=false;host=example.com'
+    )
+    expect(parseOne(`ss://${credentials}@example.com:443/?plugin=${v2Plugin}`)).toMatchObject({
+      plugin: 'v2ray-plugin',
+      'plugin-opts': {
+        tls: true,
+        'skip-cert-verify': true,
+        'v2ray-http-upgrade': true,
+        'v2ray-http-upgrade-fast-open': false,
+        host: 'example.com'
+      }
+    })
+  })
+
+  it('does not mistake a bare flag for the plugin name when the name is omitted', () => {
+    const afterOption = encodeURIComponent('mode=websocket;tls;host=example.com')
+    expect(parseOne(`ss://${credentials}@example.com:443/?plugin=${afterOption}`)).toMatchObject({
+      plugin: 'v2ray-plugin',
+      'plugin-opts': {
+        mode: 'websocket',
+        tls: true,
+        host: 'example.com'
+      }
+    })
+
+    const leadingFlag = encodeURIComponent('tls;host=example.com')
+    expect(parseOne(`ss://${credentials}@example.com:443/?plugin=${leadingFlag}`)).toMatchObject({
+      plugin: 'v2ray-plugin',
+      'plugin-opts': {
+        tls: true,
+        host: 'example.com'
+      }
+    })
+  })
+
+  it('keeps plugin name aliases and key=value options working', () => {
+    const obfs = encodeURIComponent('obfs-local;obfs=tls;obfs-host=example.com')
+    expect(parseOne(`ss://${credentials}@example.com:8388/?plugin=${obfs}`)).toMatchObject({
+      plugin: 'obfs',
+      'plugin-opts': {
+        mode: 'tls',
+        host: 'example.com'
+      }
+    })
+
+    const nameOnly = parseOne(`ss://${credentials}@example.com:8388/?plugin=v2ray-plugin`)
+    expect(nameOnly.plugin).toBe('v2ray-plugin')
+    expect(nameOnly).not.toHaveProperty('plugin-opts')
+  })
+})
