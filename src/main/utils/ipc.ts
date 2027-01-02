@@ -1,6 +1,7 @@
 import path from 'path'
 import v8 from 'v8'
-import { readFile } from 'fs/promises'
+import { existsSync } from 'fs'
+import { readFile, rm } from 'fs/promises'
 import { app, ipcMain } from 'electron'
 import i18next from 'i18next'
 import type { McpAgent } from '../../shared/mcp-agents'
@@ -28,6 +29,7 @@ import {
   mihomoSmartFlushCache,
   mihomoRulesDisable
 } from '../core/mihomoApi'
+import { shouldReloadForProfileChange } from '../core/ruleMerge'
 import { checkAutoRun, disableAutoRun, enableAutoRun } from '../sys/autoRun'
 import {
   getAppConfig,
@@ -57,6 +59,7 @@ import {
   updateOverrideItem,
   convertMrsRuleset
 } from '../config'
+import { validateProfileCandidate } from '../config/profile'
 import {
   startSubStoreFrontendServer,
   startSubStoreBackendServer,
@@ -237,7 +240,27 @@ async function getRuleStr(id: string): Promise<string> {
 
 async function setRuleStr(id: string, str: string): Promise<void> {
   if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('Invalid profile ID')
-  await atomicWriteFile(rulePath(id), str, { encoding: 'utf8' })
+  const targetPath = rulePath(id)
+  const hadPrevious = existsSync(targetPath)
+  const previousContent = hadPrevious ? await readFile(targetPath, 'utf-8') : ''
+  await atomicWriteFile(targetPath, str, { encoding: 'utf8' })
+  const config = await getProfileConfig()
+  if (config.current && config.current !== id && shouldReloadForProfileChange(id, config)) {
+    const currentItem = await getProfileItem(config.current)
+    if (currentItem) {
+      try {
+        await validateProfileCandidate(currentItem, await getProfileStr(currentItem.id))
+      } catch (error) {
+        if (hadPrevious) {
+          await atomicWriteFile(targetPath, previousContent, { encoding: 'utf8' })
+        } else if (existsSync(targetPath)) {
+          await rm(targetPath, { force: true })
+        }
+        throw error
+      }
+    }
+    await mihomoHotReloadConfig()
+  }
 }
 
 async function getSmartOverrideContent(): Promise<string | null> {

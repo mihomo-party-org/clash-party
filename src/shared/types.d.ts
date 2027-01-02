@@ -616,6 +616,7 @@ interface IProfileItem {
   customHome?: string
   updated?: number
   override?: string[]
+  ruleSources?: string[]
   useProxy?: boolean
   extra?: ISubscriptionUserInfo
   substore?: boolean

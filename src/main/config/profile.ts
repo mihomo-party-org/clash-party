@@ -20,6 +20,14 @@ import { checkProfileConfig, restartCore, type CheckProfileOptions } from '../co
 import { generateProfile, globalOverrideIdsNow } from '../core/factory'
 import { addProfileUpdater, removeProfileUpdater } from '../core/profileUpdater'
 import {
+  canAllowRuleOnlyProfile,
+  hasRulePayload,
+  normalizeRuleSources,
+  prepareRuleOnlyValidationBase,
+  pruneDeletedRuleSource,
+  shouldReloadForProfileChange
+} from '../core/ruleMerge'
+import {
   mihomoCorePath,
   mihomoProfileWorkDir,
   mihomoWorkDir,
@@ -233,6 +241,18 @@ export async function updateProfileItem(
 ): Promise<void> {
   const customHome = normalizeCustomHome(item.customHome)
   const previous = await getProfileItem(item.id)
+  const nextRuleSources = normalizeRuleSources(item.ruleSources, undefined, item.id)
+  const prevRuleSources = normalizeRuleSources(previous?.ruleSources, undefined, item.id)
+  if (
+    previous &&
+    nextRuleSources.length > 0 &&
+    !isDeepStrictEqual(nextRuleSources, prevRuleSources)
+  ) {
+    await validateProfileCandidate(
+      { ...item, customHome, ruleSources: nextRuleSources },
+      await getProfileStr(item.id)
+    )
+  }
   if (sourceOptions === null && previous?.nodeSource && typeof previous.nodeSource === 'object') {
     const { removeLocalSource } = await import('../local/service')
     await removeLocalSource(item.id)
@@ -243,6 +263,8 @@ export async function updateProfileItem(
       throw new Error('Profile not found')
     }
     const nextItem: IProfileItem = { ...item, customHome }
+    if (nextRuleSources.length > 0) nextItem.ruleSources = nextRuleSources
+    else delete nextItem.ruleSources
     if (sourceOptions === null) delete nextItem.nodeSource
     config.items[index] = nextItem
     return config
@@ -424,6 +446,7 @@ async function removeProfileItemSteps(id: string): Promise<IProfileItem | undefi
 
   let removedItem: IProfileItem | undefined
   let repicked = false
+  let prunedCurrentRuleSource = false
   try {
     let switched = false
     await updateProfileConfig((config) => {
@@ -442,6 +465,10 @@ async function removeProfileItemSteps(id: string): Promise<IProfileItem | undefi
       for (const entry of config.items) {
         if (entry.nodeSource && entry.nodeSource.localProfileId === id) delete entry.nodeSource
       }
+      const currentEntryBefore = config.items?.find((i) => i.id === config.current)
+      const hadDeletedRuleSource = Boolean(currentEntryBefore?.ruleSources?.includes(id))
+      pruneDeletedRuleSource(config.items, id)
+      prunedCurrentRuleSource = hadDeletedRuleSource
       // 并发删除可能在我们切走之后又把 current 指回来（对方选 next 时我们还在列表里）：最终一步再核对一次
       if (config.current !== undefined && !config.items.some((i) => i.id === config.current)) {
         config.current = nextCurrentAfter(config, id)
@@ -456,6 +483,7 @@ async function removeProfileItemSteps(id: string): Promise<IProfileItem | undefi
   }
   // 记录已删除：重启失败只需上抛，没有定时器要恢复
   if (repicked) await restartCore()
+  else if (prunedCurrentRuleSource) await reloadCurrentProfile()
   return removedItem
 }
 
@@ -481,6 +509,7 @@ interface FetchOptions {
   timeout: number
   substore: boolean
   maxAliasCount?: number
+  allowRuleOnly?: boolean
 }
 
 interface FetchResult {
@@ -651,7 +680,12 @@ async function fetchAndValidateSubscription(options: FetchOptions): Promise<Fetc
     `Remote profile parsed url=${redactedUrl} mode=${fetchMode} summary=${parsedProfileSummary(parsed)}`
   )
   const hasProxyGroups = Array.isArray(parsed['proxy-groups']) && parsed['proxy-groups'].length > 0
-  if (!parsed['proxies'] && !parsed['proxy-providers'] && !hasProxyGroups) {
+  if (
+    !parsed['proxies'] &&
+    !parsed['proxy-providers'] &&
+    !hasProxyGroups &&
+    !(options.allowRuleOnly && hasRulePayload(parsed))
+  ) {
     await profileLogger.warn(
       `Remote profile validation failed url=${redactedUrl} mode=${fetchMode} reason=missing-proxies-providers-or-groups summary=${parsedProfileSummary(
         parsed
@@ -668,6 +702,7 @@ export async function createProfile(
   providerOptions?: LocalSubscriptionOptions['providerOptions']
 ): Promise<IProfileItem> {
   const id = item.id || new Date().getTime().toString(16)
+  const resolvedRuleSources = normalizeRuleSources(item.ruleSources, undefined, id)
   const newItem: IProfileItem = {
     id,
     name: item.name || (item.type === 'remote' ? 'Remote File' : 'Local File'),
@@ -680,6 +715,7 @@ export async function createProfile(
     substore: item.substore || false,
     interval: item.interval || 0,
     override: item.override || [],
+    ...(resolvedRuleSources.length ? { ruleSources: resolvedRuleSources } : {}),
     useProxy: item.useProxy || false,
     allowFixedInterval: item.allowFixedInterval || false,
     autoUpdate: item.autoUpdate ?? true,
@@ -725,6 +761,7 @@ export async function createProfile(
       !newItem.substore && providerOptions
         ? normalizeLocalProviderOptions(providerOptions).header
         : undefined
+    const allowRuleOnly = await canAllowRuleOnlyProfile(id)
     const baseOptions: Omit<FetchOptions, 'useProxy' | 'timeout'> = {
       requestHeaders: requestHeaders as FetchOptions['requestHeaders'],
       url: profileUrl,
@@ -733,7 +770,8 @@ export async function createProfile(
       ageSecretKey: newItem.ageSecretKey,
       authToken: item.authToken,
       substore: newItem.substore || false,
-      maxAliasCount: yamlMaxAliasCount
+      maxAliasCount: yamlMaxAliasCount,
+      allowRuleOnly
     }
 
     const fetchSub = (useProxy: boolean, timeout: number): Promise<FetchResult> =>
@@ -953,17 +991,48 @@ export async function validateProfileCandidate(
 
   try {
     const { core = 'mihomo' } = await getAppConfig()
-    const baseProfile = await parseProfileContent(item.id, content, item.ageSecretKey)
+    const allowRuleOnly = await canAllowRuleOnlyProfile(item.id)
+    const parsedCandidate = await parseProfileContent(item.id, content, item.ageSecretKey)
+    const baseProfile = prepareRuleOnlyValidationBase(parsedCandidate, allowRuleOnly)
     await generateProfile(undefined, {
       profileId: item.id,
       baseProfile,
       ageSecretKey: item.ageSecretKey,
       profileOverrideIds: item.override ?? [],
+      profileRuleSources: item.ruleSources,
       globalOverrideIds: opts.globalOverrideIds,
       outputPath: candidatePath,
       updateRuntimeConfig: false
     })
     await checkProfileConfig(candidatePath, core, item.ageSecretKey, opts)
+
+    const profileConfig = await getProfileConfig()
+    if (
+      profileConfig.current &&
+      profileConfig.current !== item.id &&
+      shouldReloadForProfileChange(item.id, profileConfig)
+    ) {
+      const currentItem = await getProfileItem(profileConfig.current)
+      if (currentItem) {
+        const currentBase = await parseProfileContent(
+          currentItem.id,
+          await getProfileStr(currentItem.id),
+          currentItem.ageSecretKey
+        )
+        await generateProfile(undefined, {
+          profileId: currentItem.id,
+          baseProfile: currentBase,
+          ageSecretKey: currentItem.ageSecretKey,
+          profileOverrideIds: currentItem.override ?? [],
+          profileRuleSources: currentItem.ruleSources,
+          globalOverrideIds: opts.globalOverrideIds,
+          candidateSourceProfiles: { [item.id]: parsedCandidate },
+          outputPath: candidatePath,
+          updateRuntimeConfig: false
+        })
+        await checkProfileConfig(candidatePath, core, currentItem.ageSecretKey, opts)
+      }
+    }
   } finally {
     await rm(candidateDir, { recursive: true, force: true }).catch(() => {})
   }
@@ -979,9 +1048,9 @@ export async function getProfileStr(id: string | undefined): Promise<string> {
 
 export async function setProfileStr(id: string, content: string): Promise<void> {
   const save = async (): Promise<void> => {
-    const { current } = await getProfileConfig(true)
+    const config = await getProfileConfig(true)
     await atomicWriteFile(profilePath(id), content, { encoding: 'utf8' })
-    if (current === id) await reloadCurrentProfile()
+    if (shouldReloadForProfileChange(id, config)) await reloadCurrentProfile()
   }
   if (!isLocalProfile(await getProfileItem(id))) return save()
   const { withLocalConfigWrite, withLocalProfileScope } = await import('../local/store')
@@ -1172,7 +1241,11 @@ const PLUGIN_PROFILE_CHECK_TIMEOUT_MS = 60_000
 // 重新推导同一集合核对，变了就按新集合重新校验（有界），保证写下的"内容 + override"组合经过校验。
 // override 文件内容本身的编辑不在此列（与远程订阅一致）。
 function overrideSetKey(item: IProfileItem | undefined, globalIds: string[]): string {
-  return JSON.stringify({ own: item?.override ?? [], global: globalIds })
+  return JSON.stringify({
+    own: item?.override ?? [],
+    ruleSources: item?.ruleSources ?? [],
+    global: globalIds
+  })
 }
 
 const MAX_PLUGIN_PROFILE_REVALIDATIONS = 2
@@ -1231,6 +1304,7 @@ async function commitPluginProfile(
   let isNew = false
   let scheduleChanged = false
   let wasCurrent = false
+  let wasCurrentRuleSource = false
   let hadCurrent = true
   // 是否已进入临界区：只有排队等待期间的中止才按预算失败处理；进入之后的任何错误都是真实的提交错误
   let entered = false
@@ -1256,6 +1330,7 @@ async function commitPluginProfile(
       config.items[idx] = { ...current, ...owned, ...schedule }
     }
     wasCurrent = config.current === meta.profileId
+    wasCurrentRuleSource = !wasCurrent && shouldReloadForProfileChange(meta.profileId, config)
     hadCurrent = !!config.current
     return config
   }, signal)
@@ -1273,7 +1348,7 @@ async function commitPluginProfile(
     const saved = await getProfileItem(meta.profileId)
     if (saved) await addProfileUpdater(saved)
   }
-  if (wasCurrent) {
+  if (wasCurrent || wasCurrentRuleSource) {
     // 当前订阅的内容变了：热加载（失败则重启核心）
     await reloadCurrentProfile()
   } else if (!hadCurrent) {
