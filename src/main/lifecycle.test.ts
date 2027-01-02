@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   powerMonitor: null as unknown as EventEmitter,
   windows: [] as { options: Record<string, unknown>; window: EventEmitter }[],
   legacyElectron: false,
+  triggerSysProxy: vi.fn(),
   disableSysProxySync: vi.fn(),
   stopCoreForExit: vi.fn(),
   stopSSIDCheck: vi.fn(),
@@ -50,7 +51,7 @@ vi.mock('./core/manager', () => ({
 }))
 vi.mock('./core/admin', () => ({ primeAdminPrivilegesCache: vi.fn() }))
 vi.mock('./sys/sysproxy', () => ({
-  triggerSysProxy: vi.fn(() => Promise.resolve()),
+  triggerSysProxy: h.triggerSysProxy,
   disableSysProxySync: h.disableSysProxySync
 }))
 vi.mock('./sys/ssid', () => ({ stopSSIDCheck: h.stopSSIDCheck }))
@@ -76,6 +77,7 @@ beforeEach(() => {
   vi.resetModules()
   h.windows.length = 0
   h.legacyElectron = false
+  h.triggerSysProxy.mockReset().mockResolvedValue(undefined)
   h.disableSysProxySync.mockReset()
   h.stopCoreForExit.mockReset().mockResolvedValue(undefined)
   h.stopSSIDCheck.mockReset()
@@ -89,6 +91,45 @@ afterEach(() => {
   h.app?.disableHardwareAcceleration.mockReset()
   h.powerMonitor?.removeAllListeners()
   Object.defineProperty(process, 'platform', { value: originalPlatform })
+})
+
+describe('macOS shutdown', () => {
+  it('requests a delay synchronously and waits for proxy cleanup in tray mode', async () => {
+    await setup('darwin')
+    const preventDefault = vi.fn()
+    let finish!: () => void
+    h.triggerSysProxy.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)))
+
+    h.powerMonitor.emit('shutdown', { preventDefault })
+
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(h.triggerSysProxy).toHaveBeenCalledWith(false, { helperTimeout: 750, force: true })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(h.app.exit).not.toHaveBeenCalled()
+
+    finish()
+    await vi.waitFor(() => expect(h.app.exit).toHaveBeenCalledTimes(1))
+  })
+
+  it('still cleans up when shutdown is emitted without an event argument', async () => {
+    await setup('darwin')
+    h.powerMonitor.emit('shutdown')
+    expect(h.triggerSysProxy).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(h.app.exit).toHaveBeenCalledTimes(1))
+  })
+
+  it('still exits when the helper does not respond before the cleanup deadline', async () => {
+    await setup('darwin')
+    vi.useFakeTimers()
+    try {
+      h.triggerSysProxy.mockReturnValueOnce(new Promise<void>(() => {}))
+      h.powerMonitor.emit('shutdown', { preventDefault: vi.fn() })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(h.app.exit).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('Windows session end', () => {
