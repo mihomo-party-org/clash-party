@@ -48,6 +48,7 @@ import type {
 } from '../../../../shared/local-config'
 import ProviderOptions from '../local/provider-options'
 import type { HeaderRow } from '../local/provider-fields'
+import RuleSourcesField, { sanitizeRuleSources } from './rule-sources-field'
 
 interface Props {
   item: IProfileItem
@@ -58,7 +59,7 @@ interface Props {
 }
 const EditInfoModal: React.FC<Props> = (props) => {
   const { item, source, mode = 'edit', onImported, onClose } = props
-  const { mutateProfileConfig } = useProfileConfig()
+  const { profileConfig, mutateProfileConfig } = useProfileConfig()
   const { mutate } = useSWRConfig()
   const [localOptions, setLocalOptions] = useState<LocalSubscriptionOptions>({
     mode: 'group'
@@ -262,6 +263,7 @@ const EditInfoModal: React.FC<Props> = (props) => {
         ? { ...values }
         : {
             ...values,
+            ruleSources: sanitizeRuleSources(values.ruleSources, values.id, profileConfig?.items),
             override: values.override?.filter(
               (i) =>
                 overrideItems.find((t) => t.id === i) &&
@@ -684,6 +686,15 @@ const EditInfoModal: React.FC<Props> = (props) => {
             </Dropdown>
           </div>
         </SettingItem>
+      )}
+      {!asSource && values.type !== undefined && (
+        <RuleSourcesField
+          profileId={values.id}
+          profileName={values.name}
+          value={values.ruleSources}
+          className={inputWidth}
+          onChange={(ruleSources) => setValues({ ...values, ruleSources })}
+        />
       )}
     </>
   )

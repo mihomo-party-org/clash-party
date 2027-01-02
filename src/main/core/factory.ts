@@ -28,6 +28,7 @@ import { DEFAULT_CONTROL_DNS, DEFAULT_CONTROL_SNIFF } from '../../shared/appConf
 import { atomicWriteFile } from '../utils/safeFile'
 import { normalizeCoreLogLevel } from './coreLog'
 import { evaluateDnsOverrideGuard, type DnsOverrideGuardResult } from './dnsOverrideGuard'
+import { applyProfileRuleSources } from './ruleMerge'
 
 const factoryLogger = createLogger('Factory')
 const SMART_OVERRIDE_ID = 'smart-core-override'
@@ -72,6 +73,8 @@ interface GenerateProfileOptions {
   baseProfile?: IMihomoConfig
   ageSecretKey?: string
   profileOverrideIds?: string[]
+  profileRuleSources?: string[]
+  candidateSourceProfiles?: Record<string, IMihomoConfig>
   // 调用方已读取的全局 override id 集合：给出时不再自行读取，生成所用的集合与调用方记录的完全一致
   //（插件订阅校验用它把"参与校验的集合"绑定到校验本身）
   globalOverrideIds?: string[]
@@ -229,8 +232,15 @@ async function generateProfileUnlocked(
     !disableDnsOverrideGuard
   )
   const { controlDns } = dnsGuard
-  const profileWithNormalOverride = await applyOverrides(
+  const profileWithRuleSources = await applyProfileRuleSources(
     baseProfile,
+    profileId,
+    options.profileRuleSources ?? currentProfileItem?.ruleSources,
+    applyRuleOverride,
+    options.candidateSourceProfiles
+  )
+  const profileWithNormalOverride = await applyOverrides(
+    profileWithRuleSources,
     overrideIds.normal,
     ageSecretKey
   )
